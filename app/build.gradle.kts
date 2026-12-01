@@ -52,6 +52,8 @@ android {
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     buildFeatures { compose = true; buildConfig = true }
     packaging { resources.excludes += listOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/*.version", "DebugProbesKt.bin", "kotlin-tooling-metadata.json", "/kotlin/**", "/META-INF/com/android/build/gradle/app-metadata.properties") }
+    // Lint gate: any NEW error fails the build. Errors that predate lint being run in CI are listed in lint-baseline.xml.
+    lint { baseline = file("lint-baseline.xml"); abortOnError = true; checkReleaseBuilds = false }
     testOptions { unitTests { isReturnDefaultValues = true; isIncludeAndroidResources = true } }
 }
 
@@ -86,6 +88,9 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("androidx.test:core:1.6.1")
 }
+
+// A failing test prints its message and stack in the CI log (the HTML report is not uploaded).
+tasks.withType<Test>().configureEach { testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
 
 // Optional: point Robolectric at a pre-downloaded android-all jar directory (offline CI/sandboxes).
 System.getenv("ROBOLECTRIC_DIR")?.let { dir ->

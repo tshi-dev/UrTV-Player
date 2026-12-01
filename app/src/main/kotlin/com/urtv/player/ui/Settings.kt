@@ -79,13 +79,20 @@ fun SettingsScreen(app: UrtvApp, onAdd: () -> Unit, onLanguage: () -> Unit, onMa
     var pin by remember { mutableStateOf<PinRequest?>(null) }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
 
+    // Down from the tab bar lands on the selected section; the rail and the rows meet only through it (a row never jumps to whichever
+    // section is level with it, which would switch the page under the person)
+    val railSel = remember { Spot() }
+    val firstRow = remember { Spot() }       // the first row of the selected section
+    ContentEntry(railSel)
+    val rows = remember(section) { androidx.compose.foundation.lazy.LazyListState() }     // another section opens at its top
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
-        Column(Modifier.width(300.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            for (s in shown) Tv({ section = s }, Modifier.fillMaxWidth().height(56.dp), selected = s == section, onFocus = { if (it) section = s }) {
+        Column(Modifier.width(300.dp).fillMaxHeight().focusZone(entry = { railSel.orDefault() }, down = { FocusStay }, start = { FocusStay }, end = { firstRow.orDefault() }), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (s in shown) Tv({ section = s }, Modifier.fillMaxWidth().height(56.dp), selected = s == section, onFocus = { if (it) section = s }, spot = if (s == section) railSel else null) {
                 Text(stringResource(s.label), style = if (s == section) T.bodyBold else T.body.copy(color = C.muted), modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 18.dp))
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxHeight().wrapContentWidth(Alignment.Start).widthIn(max = 900.dp), contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxHeight().wrapContentWidth(Alignment.Start).widthIn(max = 900.dp)
+            .focusZone(down = { FocusStay }, start = { railSel.orDefault() }, end = { FocusStay }).spot(firstRow), rows, contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             when (section) {
                 Section.Server -> serverSettings(app, onAddServer) { removeServer = it }
                 Section.General -> {
@@ -194,7 +201,7 @@ fun ConfirmDialog(text: String, onYes: () -> Unit, onNo: () -> Unit) {
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
     Box(Modifier.fillMaxSize().background(C.scrim), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(com.urtv.player.data.Theme.BOX_W_DP.dp).background(C.surface, Rd(com.urtv.player.data.Theme.RADIUS_BOX_DP)).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.width(com.urtv.player.data.Theme.BOX_W_DP.dp).background(C.surface, Rd(com.urtv.player.data.Theme.RADIUS_BOX_DP)).padding(32.dp).focusTrap(), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(text, style = T.title)
             Spacer(Modifier.height(28.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { TvButton(stringResource(R.string.no), onNo, focusRequester = fr); TvButton(stringResource(R.string.yes), onYes, primary = true) }

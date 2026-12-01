@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +64,8 @@ fun GuideScreen(app: UrtvApp, cat: CatalogState, onPlay: (List<Channel>, Channel
     val scroll = rememberScrollState()
     val start = remember(nowMs / SLOT_MS) { (nowMs / SLOT_MS) * SLOT_MS - SLOT_MS }
     val nowOffset: Dp = DP_PER_MIN * ((nowMs - start) / 60_000f)
+    val entry = remember { Spot() }      // Down from the tab bar: what is on NOW on the first channel
+    ContentEntry(entry)
 
     if (rows.isEmpty()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -92,7 +95,7 @@ fun GuideScreen(app: UrtvApp, cat: CatalogState, onPlay: (List<Channel>, Channel
         }
         val listState = rememberLazyListState()
         LazyColumn(Modifier.fillMaxSize(), listState, contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(rows, key = { it.url }) { ch ->
+            itemsIndexed(rows, key = { _, it -> it.url }) { index, ch ->
                 Row(Modifier.fillMaxWidth().height(ROW_H).drawBehind { drawLine(C.hairline, Offset(0f, 0f), Offset(size.width, 0f), 1f) }.padding(vertical = 4.dp)) {
                     Row(Modifier.width(NAME_W).fillMaxSize().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${com.urtv.player.data.Browse.numberOf(cat.channels, ch)}", style = T.tiny, modifier = Modifier.width(48.dp))
@@ -100,7 +103,7 @@ fun GuideScreen(app: UrtvApp, cat: CatalogState, onPlay: (List<Channel>, Channel
                         Text(ch.name, style = T.small.copy(color = C.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Box(Modifier.weight(1f).horizontalScroll(scroll)) {
-                        GuideRow(ch, epg.forChannel(ch.epgId), start, nowOffset, nowMs, reminded, onLong = { p -> app.store.toggleReminder(com.urtv.player.data.Store.Reminder("${ch.url}|${p.startMs}", p.startMs, p.title, ch.name)) }, onFocus = { detail = it }) { p ->
+                        GuideRow(ch, epg.forChannel(ch.epgId), start, nowOffset, nowMs, reminded, if (index == 0) entry else null, onLong = { p -> app.store.toggleReminder(com.urtv.player.data.Store.Reminder("${ch.url}|${p.startMs}", p.startMs, p.title, ch.name)) }, onFocus = { detail = it }) { p ->
                             if (p.stopMs < nowMs && ch.archiveDays > 0 && ch.streamId != null) onCatchup(ch, p) else onPlay(rows, ch)
                         }
                     }
@@ -111,7 +114,7 @@ fun GuideScreen(app: UrtvApp, cat: CatalogState, onPlay: (List<Channel>, Channel
 }
 
 @Composable
-private fun GuideRow(ch: Channel, progs: List<Programme>, start: Long, nowOffset: Dp, nowMs: Long, reminded: Set<String>, onLong: (Programme) -> Unit, onFocus: (Programme) -> Unit, onClick: (Programme) -> Unit) {
+private fun GuideRow(ch: Channel, progs: List<Programme>, start: Long, nowOffset: Dp, nowMs: Long, reminded: Set<String>, entry: Spot?, onLong: (Programme) -> Unit, onFocus: (Programme) -> Unit, onClick: (Programme) -> Unit) {
     val end = start + SPAN_MIN * 60_000L
     Box(Modifier.width(DP_PER_MIN * SPAN_MIN).fillMaxSize().drawBehind {
         val raw = nowOffset.toPx(); val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - raw else raw
@@ -123,7 +126,9 @@ private fun GuideRow(ch: Channel, progs: List<Programme>, start: Long, nowOffset
             val x = DP_PER_MIN * ((s - start) / 60_000f); val w = DP_PER_MIN * ((e - s) / 60_000f) - 4.dp
             if (w < 12.dp) continue
             val catchup = p.stopMs < nowMs && ch.archiveDays > 0
-            Tv({ onClick(p) }, Modifier.offset(x = x).width(w).fillMaxSize().drawBehind { drawLine(C.hairline, Offset(0f, 8f), Offset(0f, size.height - 8f), 1f) }, Rd(10), lift = 1.02f, onFocus = { if (it) onFocus(p) }, onLongClick = if (p.startMs > nowMs) { { onLong(p) } } else null) {
+            val isNow = p.startMs <= nowMs && nowMs < p.stopMs
+            Tv({ onClick(p) }, Modifier.offset(x = x).width(w).fillMaxSize().drawBehind { drawLine(C.hairline, Offset(0f, 8f), Offset(0f, size.height - 8f), 1f) }, Rd(10), lift = 1.02f, onFocus = { if (it) onFocus(p) }, onLongClick = if (p.startMs > nowMs) { { onLong(p) } } else null,
+                spot = if (isNow) entry else null) {
                 Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 12.dp)) {
                     Text(p.title, style = T.small.copy(color = C.text, fontSize = 19.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically) {

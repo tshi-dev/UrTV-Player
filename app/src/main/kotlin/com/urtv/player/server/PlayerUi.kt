@@ -196,7 +196,7 @@ fun ServerPlayerScreen(app: UrtvApp, backend: MediaBackend, first: MediaItem, st
         com.urtv.player.ui.VideoSurface(ctrl)
         SubtitleOverlay(cues, style)
         if (app.store.statsOverlay.collectAsState().value) com.urtv.player.ui.StatsOverlay(ctrl, Modifier.align(Alignment.TopStart).padding(40.dp))
-        Box(Modifier.align(Alignment.Center)) {
+        if (panel == Panel.None) Box(Modifier.align(Alignment.Center)) {     // hidden behind an open side panel, not showing through it
             when {
                 failed != null || perr != null -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.play_failed), style = T.title); TvButton(stringResource(R.string.retry), { begin(item, pos, true) }, primary = true) }

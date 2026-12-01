@@ -78,7 +78,7 @@ fun PinPad(title: String, error: String?, resetKey: Int, onCancel: () -> Unit, o
         },
         contentAlignment = Alignment.Center,
     ) {
-        Column(Modifier.width(840.dp).background(C.surface, Rd(56)).padding(64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.width(840.dp).background(C.surface, Rd(56)).padding(64.dp).focusTrap(), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(title, style = T.title)
             Row(Modifier.padding(vertical = 48.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                 repeat(4) { Box(Modifier.size(40.dp).background(if (it < pin.length) C.accent2 else C.surfaceHi, CircleShape)) }

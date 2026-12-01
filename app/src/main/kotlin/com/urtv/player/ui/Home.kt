@@ -78,11 +78,18 @@ import java.util.Locale
 
 enum class Tab { Home, Live, Movies, Series, Guide, Settings }
 
-/** The focus requester of the tab you are in, so Up from the first field of a page lands on it. */
-val LocalTabFocus = androidx.compose.runtime.staticCompositionLocalOf<FocusRequester?> { null }
+/** The tab you are in: Up from the top of any page lands on it (never on a neighbouring tab). */
+val LocalTabFocus = androidx.compose.runtime.staticCompositionLocalOf<Spot?> { null }
 
 /** The first thing the current tab wants focus on when the person presses Down from the tab bar (the search box on the channel list), not the last row they visited. */
-val LocalContentEntry = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.runtime.MutableState<FocusRequester?>?> { null }
+val LocalContentEntry = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.runtime.MutableState<Spot?>?> { null }
+
+/** Declares [spot] as where Down from the tab bar lands on this page. */
+@Composable
+fun ContentEntry(spot: Spot) {
+    val entry = LocalContentEntry.current
+    DisposableEffect(entry, spot) { entry?.value = spot; onDispose { if (entry?.value === spot) entry.value = null } }
+}
 
 private val keyMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
 /** Favourite/recent key: playlist id + a hash of the stream URL, so credentials in URLs never land in preferences. */
@@ -112,13 +119,15 @@ fun HomeScreen(
     val cat by app.catalog.state.collectAsState()
     val playlists by store.playlists.collectAsState()
     val active = playlists.firstOrNull { it.id == cat.playlistId }
-    val tabFocus = remember { FocusRequester() }
+    val tabFocus = remember { Spot() }
     val nowMs by rememberNow()
-    val contentEntry = remember { mutableStateOf<FocusRequester?>(null) }
+    val contentEntry = remember { mutableStateOf<Spot?>(null) }
     val barFocused = remember { mutableStateOf(false) }
-    LaunchedEffect(tab) { if (tab == Tab.Home && barFocused.value) runCatching { tabFocus.requestFocus() } }     // Back from a tab: the focus follows the selection to «الرئيسية»
+    LaunchedEffect(tab) { if (tab == Tab.Home && barFocused.value) tabFocus.requestSoon() }     // Back from a tab: the focus follows the selection to «الرئيسية»
+    // nothing focused (a screen change, a list rebuilt under the focus): the selected tab takes it, never the first tab in reading order
+    FocusFallback(remember { { tabFocus.request() || (contentEntry.value?.request() ?: false) } })
     androidx.compose.runtime.CompositionLocalProvider(LocalTabFocus provides tabFocus, LocalContentEntry provides contentEntry) {
-    LaunchedEffect(Unit) { if (restoreKey == null && playlists.isNotEmpty()) runCatching { tabFocus.requestFocus() } }
+    LaunchedEffect(Unit) { if (restoreKey == null && playlists.isNotEmpty()) tabFocus.requestSoon() }
 
     LaunchedEffect(tab) { Backdrop.url = null }
     LaunchedEffect(tab) { Bisect.refresh() }
@@ -132,18 +141,22 @@ fun HomeScreen(
                 if (app.integrity == com.urtv.player.data.Integrity.Status.Debug) { Spacer(Modifier.width(10.dp)); Chip(stringResource(R.string.debug_label)) }
             }
             Spacer(Modifier.weight(1f))
-            Row(Modifier.clip(RoundedCornerShape(50)).background(C.glass).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            // The tab bar: entered only on the selected tab; Down goes to the page's entry; Up and the two ends go nowhere.
+            Row(Modifier.clip(RoundedCornerShape(50)).background(C.glass).padding(5.dp).focusZone(entry = { tabFocus.orDefault() }, up = { FocusStay }, start = { FocusStay }, end = { FocusStay }), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 for (t in Tab.entries.filter { (it != Tab.Movies && it != Tab.Series) || active?.isXtream == true }) {
                     val label = stringResource(when (t) { Tab.Home -> R.string.tab_home; Tab.Live -> R.string.tab_live; Tab.Movies -> R.string.tab_movies; Tab.Series -> R.string.tab_series; Tab.Guide -> R.string.tab_guide; Tab.Settings -> R.string.tab_settings })
                     Tv({ onTab(t) }, Modifier.height(48.dp).focusProperties {
-                        down = if (t == Tab.Live) (contentEntry.value ?: FocusRequester.Default) else FocusRequester.Default
-                        if (t == Tab.Home) start = FocusRequester.Cancel     // the end of the bar: the beam search must not jump into the list
-                    }, RoundedCornerShape(50), selected = t == tab, onFocus = { barFocused.value = it; if (it) onTab(t) }, focusRequester = if (t == tab) tabFocus else null, lift = 1f) {
+                        up = FocusStay
+                        // Down from a tab: that page's entry (the search box on the channel list), never the geometrically nearest card
+                        down = if (t == tab) (contentEntry.value?.orDefault() ?: FocusRequester.Default) else FocusRequester.Default
+                        if (t == Tab.Home) start = FocusStay     // the end of the bar: the beam search must not jump into the list
+                    }, RoundedCornerShape(50), selected = t == tab, onFocus = { barFocused.value = it; if (it) onTab(t) }, spot = if (t == tab) tabFocus else null, lift = 1f) {
                         Text(label, style = if (t == tab) T.bodyBold else T.body.copy(color = C.muted), maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.Center).padding(horizontal = 22.dp))
                     }
                 }
                 // Home media server (Jellyfin, Emby, Plex): opens its own screen.
-                Tv({ onServer() }, Modifier.height(48.dp).focusProperties { end = FocusRequester.Cancel }, RoundedCornerShape(50), lift = 1f) {
+                // a button, not a tab: focusing it changes nothing; Down from it goes nowhere (it has no page here)
+                Tv({ onServer() }, Modifier.height(48.dp).focusProperties { end = FocusStay; up = FocusStay; down = FocusStay }, RoundedCornerShape(50), lift = 1f) {
                     Text(stringResource(R.string.srv_tab_server), style = T.body.copy(color = C.muted), maxLines = 1, softWrap = false, modifier = Modifier.align(Alignment.Center).padding(horizontal = 22.dp))
                 }
             }
@@ -151,7 +164,9 @@ fun HomeScreen(
             Text(fmtTime(nowMs), style = T.row, modifier = Modifier.width(260.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
         Spacer(Modifier.height(16.dp))
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // The page: Up from its top goes to the SELECTED tab; it is entered on its entry; nothing leaves it sideways or downwards.
+        Box(Modifier.weight(1f).fillMaxWidth().focusZone(entry = { contentEntry.value?.orDefault() ?: FocusRequester.Default }, up = { tabFocus.orDefault() },
+            down = { FocusStay }, start = { FocusStay }, end = { FocusStay })) {
             if (playlists.isEmpty() && tab != Tab.Settings) EmptyPlaylists(onAdd)
             else when (tab) {
                 Tab.Home -> HomeRows(app, cat, nowMs, onPlay, onOpenMovie, onOpenSeries, onResume, onManageHome)
@@ -169,8 +184,9 @@ fun HomeScreen(
 
 @Composable
 fun EmptyPlaylists(onAdd: () -> Unit) {
-    val fr = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+    val fr = remember { Spot() }
+    ContentEntry(fr)
+    LaunchedEffect(Unit) { fr.requestSoon() }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.ic_mark), null, Modifier.size(104.dp))
         Spacer(Modifier.height(28.dp))
@@ -178,7 +194,7 @@ fun EmptyPlaylists(onAdd: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.no_playlists_body), style = T.body.copy(color = C.muted), modifier = Modifier.width(760.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         Spacer(Modifier.height(36.dp))
-        TvButton(stringResource(R.string.add_playlist), onAdd, primary = true, focusRequester = fr)
+        TvButton(stringResource(R.string.add_playlist), onAdd, primary = true, spot = fr)
     }
 }
 
@@ -198,7 +214,8 @@ private fun HomeRows(
     val vod by app.vod.state.collectAsState()
     val epg by app.catalog.epg.collectAsState()
     val byKey = remember(cat.channels) { cat.channels.associateBy { chKey(pid, it) } }
-    val first = remember { FocusRequester() }
+    val first = remember { Spot() }
+    ContentEntry(first)
     var firstTaken = false
 
     @Composable
@@ -209,7 +226,7 @@ private fun HomeRows(
         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
             itemsIndexed(list, key = { _, c -> c.url }) { i, c ->
                 val (now, _) = epg.nowNext(c.epgId, nowMs)
-                Tv({ onPlay(list, c) }, Modifier.width(300.dp).height(88.dp), Rd(14), restColor = C.surface, focusRequester = if (i == 0) fr else null) {
+                Tv({ onPlay(list, c) }, Modifier.width(300.dp).height(88.dp), Rd(14), restColor = C.surface, spot = if (i == 0) fr else null) {
                     Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Logo(c, 52); Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
@@ -228,7 +245,7 @@ private fun HomeRows(
         val fr = if (!firstTaken) { firstTaken = true; first } else null
         RowTitle(stringResource(titleRes))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
-            itemsIndexed(items, key = { _, p -> p.id }) { i, p -> PosterCard(p, Modifier.width(160.dp), focusRequester = if (i == 0) fr else null) { onOpen(p.id) } }
+            itemsIndexed(items, key = { _, p -> p.id }) { i, p -> PosterCard(p, Modifier.width(160.dp), spot = if (i == 0) fr else null) { onOpen(p.id) } }
         }
     }
 
@@ -252,7 +269,7 @@ private fun HomeRows(
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             Text(stringResource(R.string.home_empty), style = T.title)
             Spacer(Modifier.height(8.dp)); Text(stringResource(R.string.home_empty_hint), style = T.body.copy(color = C.muted))
-            Spacer(Modifier.height(28.dp)); TvButton(stringResource(R.string.home_customize), onManageHome, focusRequester = first)
+            Spacer(Modifier.height(28.dp)); TvButton(stringResource(R.string.home_customize), onManageHome, spot = first)
         }
         return
     }
@@ -265,7 +282,7 @@ private fun HomeRows(
                         val fr = if (!firstTaken) { firstTaken = true; first } else null
                         RowTitle(stringResource(R.string.cont_watching))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 12.dp)) {
-                            itemsIndexed(list, key = { _, w -> w.key }) { i, w -> ContinueCard(w, onClick = { onResume(w) }, onLong = { store.removeWatching(w.key) }, focusRequester = if (i == 0) fr else null) }
+                            itemsIndexed(list, key = { _, w -> w.key }) { i, w -> ContinueCard(w, onClick = { onResume(w) }, onLong = { store.removeWatching(w.key) }, spot = if (i == 0) fr else null) }
                         }
                         Text(stringResource(R.string.cont_hint), style = T.tiny, modifier = Modifier.padding(horizontal = 4.dp))
                     }
@@ -282,7 +299,7 @@ private fun HomeRows(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
                                 itemsIndexed(gl, key = { _, c -> c.url }) { i, c ->
                                     val (now, _) = epg.nowNext(c.epgId, nowMs)
-                                    Tv({ onPlay(gl, c) }, Modifier.width(300.dp).height(88.dp), Rd(14), restColor = C.surface, focusRequester = if (i == 0) fr else null) {
+                                    Tv({ onPlay(gl, c) }, Modifier.width(300.dp).height(88.dp), Rd(14), restColor = C.surface, spot = if (i == 0) fr else null) {
                                         Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Logo(c, 52); Spacer(Modifier.width(14.dp))
                                             Column(Modifier.weight(1f)) {
@@ -306,9 +323,9 @@ private fun RowTitle(text: String) = Text(text, style = T.title.copy(fontSize = 
 
 /** Wide 16:9 card: poster or episode still, thin progress, title, then the S/E badge with time left. */
 @Composable
-private fun ContinueCard(w: WatchItem, onClick: () -> Unit, onLong: () -> Unit, focusRequester: FocusRequester?) {
+private fun ContinueCard(w: WatchItem, onClick: () -> Unit, onLong: () -> Unit, spot: Spot?) {
     Column(Modifier.width(360.dp)) {
-        Tv(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), Rd(14), ring = true, lift = 1.04f, restColor = C.surface, focusRequester = focusRequester, onLongClick = onLong, onFocus = { if (it) Backdrop.url = w.image }) {
+        Tv(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), Rd(14), ring = true, lift = 1.04f, restColor = C.surface, spot = spot, onLongClick = onLong, onFocus = { if (it) Backdrop.url = w.image }) {
             PosterArt(w.image, w.title)
             Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(0.6f to Color.Transparent, 1f to Color(0xCC000000))))
             ProgressBar(w.fraction, Modifier.align(Alignment.BottomCenter).padding(horizontal = 14.dp, vertical = 12.dp))
@@ -376,10 +393,14 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
     val focusedState = remember(pid) { mutableStateOf<Channel?>(null) }     // read only inside the preview pane, so moving the focus does not recompose the whole tab
     var menuFor by remember { mutableStateOf<Channel?>(null) }
     var keyMode by remember { mutableStateOf(com.urtv.player.core.SearchFold.KeyMode.Auto) }
-    val entry = LocalContentEntry.current
-    val searchFr = remember { FocusRequester() }
-    androidx.compose.runtime.DisposableEffect(Unit) { entry?.value = searchFr; onDispose { if (entry?.value === searchFr) entry.value = null } }
+    val searchFr = remember { Spot() }
+    ContentEntry(searchFr)
     val tabFocusRq = LocalTabFocus.current
+    val railSel = remember { Spot() }        // the selected group in the rail
+    val firstRow = remember { Spot() }       // the first channel of the list
+    // another group shows its list from the top (so "toward the list" always lands on its first channel)
+    var listedGroup by remember { mutableStateOf(group) }
+    LaunchedEffect(group) { if (group != listedGroup) { listedGroup = group; runCatching { listState.scrollToItem(0) } } }
     val showPreview by store.livePreview.collectAsState()
     // fill the image cache a screen ahead, off the UI thread, at the exact size the rows use (debounced: nothing while keys repeat)
     val logoCtx = androidx.compose.ui.platform.LocalContext.current
@@ -394,7 +415,9 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
 
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
         // ---- groups rail: plain text rows with counts
-        LazyColumn(Modifier.width(260.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+        // rail: entered on the selected group; toward the list goes to its first channel (or the search box when the list is empty)
+        LazyColumn(Modifier.width(260.dp).fillMaxHeight().focusZone(entry = { railSel.orDefault() }, down = { FocusStay },
+            start = { FocusStay }, end = { if (firstRow.ready) firstRow.requester else searchFr.orDefault() }), verticalArrangement = Arrangement.spacedBy(2.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
             val myLists = lists.keys.filter { it.startsWith("$pid|") }.map { Browse.LIST + it.substringAfter('|') }
             val entries = listOf(Browse.ALL, Browse.FAV, Browse.RECENT) + myLists + groups
             items(entries, key = { it }) { g ->
@@ -403,7 +426,7 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
                 val n = when (g) { Browse.ALL -> cat.channels.size; Browse.FAV -> favs.count { it.startsWith("$pid|") }; Browse.RECENT -> recents.count { it.startsWith("$pid|") }; else -> if (g.startsWith(Browse.LIST)) (lists["$pid|${g.removePrefix(Browse.LIST)}"]?.size ?: 0) else counts[g] ?: 0 }
                 val special = g == Browse.ALL || g == Browse.FAV || g == Browse.RECENT
                 val isList = g.startsWith(Browse.LIST)
-                Tv({ group = g }, Modifier.fillMaxWidth().height(52.dp), selected = g == group, onFocus = { if (it) group = g },
+                Tv({ group = g }, Modifier.fillMaxWidth().height(52.dp), selected = g == group, onFocus = { if (it) group = g }, spot = if (g == group) railSel else null,
                     onLongClick = if (special) null else if (isList) { { deleteList = g.removePrefix(Browse.LIST) } } else { { pinReq = if (hasPin) PinRequest.Verify { store.toggleLockedGroup(gk) } else PinRequest.SetNew { store.setPin(it); store.toggleLockedGroup(gk) } } }) {
                     Row(Modifier.align(Alignment.CenterStart).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(label, style = if (g == group) T.bodyBold else T.body.copy(color = C.muted), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -414,9 +437,10 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
             }
         }
         // ---- dense channel list
-        Column(Modifier.weight(1f).fillMaxHeight()) {
+        // list: toward the rail goes to the selected group (never to whichever group is level with the row); nothing on the other side
+        Column(Modifier.weight(1f).fillMaxHeight().focusZone(down = { FocusStay }, start = { railSel.orDefault() }, end = { FocusStay })) {
             if (matchHint.isNotBlank() && query.isNotBlank()) Text(stringResource(R.string.fm_for_match, matchHint), style = T.small.copy(color = C.accent), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 6.dp, start = 4.dp))
-            SearchRow(query, { query = it }, keyMode, { keyMode = it }, onUp = { tabFocusRq?.let { runCatching { it.requestFocus() } } }, focusRequester = searchFr)
+            SearchRow(query, { query = it }, keyMode, { keyMode = it }, onUp = { tabFocusRq?.request() }, spot = searchFr)
             Spacer(Modifier.height(10.dp))
             Box(Modifier.fillMaxSize()) {
                 when {
@@ -445,7 +469,7 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
                             val k = chKey(pid, ch)
                             ChannelRow(ch, numbers[ch.url] ?: (i + 1), epg.nowNext(ch.epgId, nowMs).first, nowMs, k in favs,
                                 onClick = { onPlay(list, ch) }, onLong = { menuFor = ch },
-                                focusRequester = if (i == focusIdx) fr else null, onFocus = { if (it) { lastIdx = i; focusedState.value = ch; com.urtv.player.player.Net.preResolve(ch.url) } })
+                                focusRequester = if (i == focusIdx) fr else null, spot = if (i == 0) firstRow else null, onFocus = { if (it) { lastIdx = i; focusedState.value = ch; com.urtv.player.player.Net.preResolve(ch.url) } })
                         }
                       }
                     }
@@ -478,11 +502,11 @@ private class ListScrollSpec(override val scrollAnimationSpec: androidx.compose.
 
 /** The search box and its keyboard-language chip: D-pad Left/Right move between them (the chip is not inside the text field). */
 @Composable
-fun SearchRow(query: String, onQuery: (String) -> Unit, mode: com.urtv.player.core.SearchFold.KeyMode, onMode: (com.urtv.player.core.SearchFold.KeyMode) -> Unit, onUp: () -> Unit, modifier: Modifier = Modifier, focusRequester: FocusRequester? = null) {
+fun SearchRow(query: String, onQuery: (String) -> Unit, mode: com.urtv.player.core.SearchFold.KeyMode, onMode: (com.urtv.player.core.SearchFold.KeyMode) -> Unit, onUp: () -> Unit, modifier: Modifier = Modifier, focusRequester: FocusRequester? = null, spot: Spot? = null) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // what is typed is converted live to the script the chip says (the TV keyboard may ignore the language hint)
         FocusField(query, { onQuery(com.urtv.player.core.SearchFold.applyMode(it, mode)) }, stringResource(R.string.search_hint), Modifier.weight(1f), leading = { Icon(Glyph.Search, C.faint, 24) }, imeAction = androidx.compose.ui.text.input.ImeAction.Search, compact = true,
-            onUp = onUp, hintLocale = when (mode) { com.urtv.player.core.SearchFold.KeyMode.Latin -> "en"; com.urtv.player.core.SearchFold.KeyMode.Arabic -> "ar"; else -> null }, focusRequester = focusRequester)
+            onUp = onUp, hintLocale = when (mode) { com.urtv.player.core.SearchFold.KeyMode.Latin -> "en"; com.urtv.player.core.SearchFold.KeyMode.Arabic -> "ar"; else -> null }, focusRequester = focusRequester, spot = spot)
         // one press switches the keyboard to Latin / back, for channel names typed in the other script
         val next = com.urtv.player.core.SearchFold.KeyMode.entries[(mode.ordinal + 1) % com.urtv.player.core.SearchFold.KeyMode.entries.size]
         Tv({ onMode(next) }, Modifier.height(52.dp), Rd(12), selected = mode != com.urtv.player.core.SearchFold.KeyMode.Auto, lift = 1f) { Text(when (mode) { com.urtv.player.core.SearchFold.KeyMode.Latin -> "EN"; com.urtv.player.core.SearchFold.KeyMode.Arabic -> "ع"; else -> "ع/EN" }, style = T.bodyBold, modifier = Modifier.align(Alignment.Center).padding(horizontal = 18.dp)) }
@@ -498,7 +522,7 @@ fun SearchRow(query: String, onQuery: (String) -> Unit, mode: com.urtv.player.co
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ChannelRow(ch: Channel, number: Int, now: Programme?, nowMs: Long, fav: Boolean, onClick: () -> Unit, onLong: () -> Unit, focusRequester: FocusRequester?, onFocus: (Boolean) -> Unit) {
+fun ChannelRow(ch: Channel, number: Int, now: Programme?, nowMs: Long, fav: Boolean, onClick: () -> Unit, onLong: () -> Unit, focusRequester: FocusRequester?, onFocus: (Boolean) -> Unit, spot: Spot? = null) {
     val th = LocalTheme.current
     val measurer = androidx.compose.ui.text.rememberTextMeasurer(256)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
@@ -524,7 +548,9 @@ fun ChannelRow(ch: Channel, number: Int, now: Programme?, nowMs: Long, fav: Bool
         Modifier.fillMaxWidth().height(76.dp)
             .onKeyEvent { e -> if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown && (e.key == androidx.compose.ui.input.key.Key.Menu || e.key == androidx.compose.ui.input.key.Key.Info)) { onLong(); true } else false }
             .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
+            .spot(spot)
             .onFocusChanged { focused.value = it.isFocused; onFocus(it.isFocused) }
+            .okGuard()
             .combinedClickable(interactionSource = interaction, indication = null, onClick = onClick, onLongClick = onLong)
             .semantics(mergeDescendants = true) { text = androidx.compose.ui.text.AnnotatedString(ch.name) }
             .drawWithCache {
@@ -677,7 +703,7 @@ fun ChannelMenu(app: UrtvApp, pid: String, ch: Channel, number: Int, now: Progra
     val fr = remember { FocusRequester() }
     LaunchedEffect(info) { runCatching { fr.requestFocus() } }
     Box(Modifier.fillMaxSize().background(C.scrim), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(com.urtv.player.data.Theme.BOX_W_DP.dp).background(C.surface, Rd(com.urtv.player.data.Theme.RADIUS_BOX_DP)).padding(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.width(com.urtv.player.data.Theme.BOX_W_DP.dp).background(C.surface, Rd(com.urtv.player.data.Theme.RADIUS_BOX_DP)).padding(32.dp).focusTrap(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(ch.name, style = T.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!info) {
                 TvButton(stringResource(if (key in favs) R.string.menu_unfav else R.string.menu_fav), { store.toggleFav(key); onClose() }, primary = false, focusRequester = fr, modifier = Modifier.fillMaxWidth())

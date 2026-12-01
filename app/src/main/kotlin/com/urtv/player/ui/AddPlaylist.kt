@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -55,9 +56,10 @@ fun AddPlaylistScreen(app: UrtvApp, demo: Triple<String, String, String>? = null
     // a tab that merely RECEIVES focus then must not switch the page.
     var renewing by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(AddMode.Phone) }
-    val first = remember { FocusRequester() }
-    val tabRequesters = remember { AddMode.entries.associateWith { if (it == AddMode.Phone) first else FocusRequester() } }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    val tabSpots = remember { AddMode.entries.associateWith { Spot() } }
+    val first = tabSpots.getValue(AddMode.Phone)
+    LaunchedEffect(Unit) { first.requestSoon() }
+    FocusFallback(remember { { tabSpots.getValue(mode).request() } })
 
     fun save(p: PhoneInput) {
         val xt = p.server.isNotEmpty() && p.user.isNotEmpty()
@@ -69,23 +71,25 @@ fun AddPlaylistScreen(app: UrtvApp, demo: Triple<String, String, String>? = null
     Column(Modifier.fillMaxSize().background(C.bgBrush).padding(horizontal = 128.dp, vertical = 72.dp)) {
         Text(stringResource(R.string.add_playlist), style = T.display)
         Spacer(Modifier.height(40.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        // the three kinds: entered on the selected one; Up and the two ends go nowhere; Down goes into its page
+        Row(Modifier.focusZone(entry = { tabSpots.getValue(mode).orDefault() }, up = { FocusStay }, start = { FocusStay }, end = { FocusStay }), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             for (m in AddMode.entries) {
-                Tv({ mode = m }, Modifier.height(104.dp), Rd(52), selected = m == mode, onFocus = { if (it && !renewing) mode = m }, focusRequester = tabRequesters[m]) {
+                Tv({ mode = m }, Modifier.height(104.dp), Rd(52), selected = m == mode, onFocus = { if (it && !renewing) mode = m }, spot = tabSpots[m]) {
                     Text(stringResource(when (m) { AddMode.Phone -> R.string.add_phone; AddMode.M3u -> R.string.kind_m3u; AddMode.Xtream -> R.string.kind_xtream }),
                         style = if (m == mode) T.bodyBold else T.body.copy(color = C.muted), modifier = Modifier.align(Alignment.Center).padding(horizontal = 48.dp))
                 }
             }
         }
         Spacer(Modifier.height(48.dp))
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // the page of the selected kind: Up from its top returns to that kind (never to a neighbouring one, which would switch the page)
+        Box(Modifier.weight(1f).fillMaxWidth().focusZone(up = { tabSpots.getValue(mode).orDefault() }, down = { FocusStay }, start = { FocusStay }, end = { FocusStay })) {
             when (mode) {
                 AddMode.Phone -> if (demo == null && app.integrity == com.urtv.player.data.Integrity.Status.Unofficial) UnofficialNote() else PhonePane(demo, ::save, lifetimeMs, address) {
                     // the session was renewed: put the focus back on the Phone tab (the Retry button is replaced by the new code, and focus must not fall onto another tab and switch the page)
-                    scope.launch { renewing = true; kotlinx.coroutines.delay(80); runCatching { first.requestFocus() }; kotlinx.coroutines.delay(250); renewing = false }
+                    scope.launch { renewing = true; kotlinx.coroutines.delay(80); first.request(); kotlinx.coroutines.delay(250); renewing = false }
                 }
-                AddMode.M3u -> FormPane(false, ::save) { runCatching { tabRequesters[AddMode.M3u]!!.requestFocus() } }
-                AddMode.Xtream -> FormPane(true, ::save) { runCatching { tabRequesters[AddMode.Xtream]!!.requestFocus() } }
+                AddMode.M3u -> FormPane(false, ::save) { tabSpots.getValue(AddMode.M3u).request() }
+                AddMode.Xtream -> FormPane(true, ::save) { tabSpots.getValue(AddMode.Xtream).request() }
             }
         }
     }
@@ -153,20 +157,22 @@ private fun FormPane(xtream: Boolean, onSave: (PhoneInput) -> Unit, toTabs: () -
     var server by remember { mutableStateOf("") }; var user by remember { mutableStateOf("") }; var pass by remember { mutableStateOf("") }
     var epg by remember { mutableStateOf("") }
     var err by remember { mutableStateOf(false) }
+    // one column: Left/Right go nowhere (a narrow button must not slide up to the field above it)
+    val noSide = Modifier.focusProperties { left = FocusStay; right = FocusStay }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
-        FocusField(name, { name = it }, stringResource(R.string.f_name), Modifier.fillMaxWidth(), onUp = toTabs)
-        if (!xtream) FocusField(url, { url = it; err = false }, stringResource(R.string.f_url), Modifier.fillMaxWidth(), ltr = true)
+        FocusField(name, { name = it }, stringResource(R.string.f_name), noSide.fillMaxWidth(), onUp = toTabs)
+        if (!xtream) FocusField(url, { url = it; err = false }, stringResource(R.string.f_url), noSide.fillMaxWidth(), ltr = true)
         else {
-            FocusField(server, { server = it; err = false }, stringResource(R.string.f_server), Modifier.fillMaxWidth(), ltr = true)
-            FocusField(user, { user = it; err = false }, stringResource(R.string.f_user), Modifier.fillMaxWidth(), ltr = true)
-            FocusField(pass, { pass = it; err = false }, stringResource(R.string.f_pass), Modifier.fillMaxWidth(), password = true, ltr = true)
+            FocusField(server, { server = it; err = false }, stringResource(R.string.f_server), noSide.fillMaxWidth(), ltr = true)
+            FocusField(user, { user = it; err = false }, stringResource(R.string.f_user), noSide.fillMaxWidth(), ltr = true)
+            FocusField(pass, { pass = it; err = false }, stringResource(R.string.f_pass), noSide.fillMaxWidth(), password = true, ltr = true)
         }
-        FocusField(epg, { epg = it }, stringResource(R.string.f_epg), Modifier.fillMaxWidth(), ltr = true, imeAction = androidx.compose.ui.text.input.ImeAction.Done)
+        FocusField(epg, { epg = it }, stringResource(R.string.f_epg), noSide.fillMaxWidth(), ltr = true, imeAction = androidx.compose.ui.text.input.ImeAction.Done)
         if (err) Text(stringResource(R.string.f_invalid), style = T.body.copy(color = C.danger))
         TvButton(stringResource(R.string.save), {
             val ok = if (xtream) server.isNotBlank() && user.isNotBlank() else url.trim().let { it.startsWith("http://", true) || it.startsWith("https://", true) }
             if (!ok) err = true else onSave(PhoneInput(name.trim(), if (xtream) "" else url.trim(), if (xtream) server.trim() else "", user.trim(), pass, epg.trim()))
-        }, primary = true)
+        }, noSide, primary = true)
     }
 }
 

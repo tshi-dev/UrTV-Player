@@ -72,10 +72,15 @@ fun PosterBrowse(app: UrtvApp, movies: Boolean, onOpen: (String) -> Unit) {
     var cat by remember(movies) { mutableStateOf(ALL) }
     var query by remember(movies) { mutableStateOf("") }
     val list = remember(items, cat, query) { items.filter { (cat == ALL || it.category == cat) && (query.isBlank() || it.title.contains(query.trim(), true)) } }
+    // same graph as the channel list: tab -> search box; rail <-> grid through the selected category and the first poster
+    val searchSpot = remember { Spot() }; val railSel = remember { Spot() }; val firstPoster = remember { Spot() }
+    ContentEntry(searchSpot)
+    val tabSpot = LocalTabFocus.current
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-        LazyColumn(Modifier.width(260.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
+        LazyColumn(Modifier.width(260.dp).fillMaxHeight().focusZone(entry = { railSel.orDefault() }, down = { FocusStay }, start = { FocusStay },
+            end = { if (firstPoster.ready) firstPoster.requester else searchSpot.orDefault() }), verticalArrangement = Arrangement.spacedBy(2.dp), contentPadding = PaddingValues(vertical = 6.dp)) {
             items(listOf(ALL) + cats, key = { it }) { c ->
-                Tv({ cat = c }, Modifier.fillMaxWidth().height(52.dp), selected = c == cat, onFocus = { if (it) cat = c }) {
+                Tv({ cat = c }, Modifier.fillMaxWidth().height(52.dp), selected = c == cat, onFocus = { if (it) cat = c }, spot = if (c == cat) railSel else null) {
                     Row(Modifier.align(Alignment.CenterStart).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (c == ALL) stringResource(R.string.all_categories) else c, style = if (c == cat) T.bodyBold else T.body.copy(color = C.muted), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text("${if (c == ALL) items.size else counts[c] ?: 0}", style = T.tiny)
@@ -83,8 +88,9 @@ fun PosterBrowse(app: UrtvApp, movies: Boolean, onOpen: (String) -> Unit) {
                 }
             }
         }
-        Column(Modifier.weight(1f).fillMaxHeight()) {
-            FocusField(query, { query = it }, stringResource(R.string.search_hint), Modifier.fillMaxWidth(), leading = { Icon(Glyph.Search, C.faint, 24) }, imeAction = androidx.compose.ui.text.input.ImeAction.Search, compact = true)
+        Column(Modifier.weight(1f).fillMaxHeight().focusZone(down = { FocusStay }, start = { railSel.orDefault() }, end = { FocusStay })) {
+            FocusField(query, { query = it }, stringResource(R.string.search_hint), Modifier.fillMaxWidth(), leading = { Icon(Glyph.Search, C.faint, 24) }, imeAction = androidx.compose.ui.text.input.ImeAction.Search, compact = true,
+                onUp = { tabSpot?.request() }, spot = searchSpot)
             Spacer(Modifier.height(12.dp))
             Box(Modifier.fillMaxSize()) {
                 when {
@@ -94,7 +100,7 @@ fun PosterBrowse(app: UrtvApp, movies: Boolean, onOpen: (String) -> Unit) {
                         TvButton(stringResource(R.string.retry), { app.vod.open(app.store.playlists.value.firstOrNull { it.id == vod.playlistId }, true) }, primary = true) }
                     list.isEmpty() -> Text(stringResource(if (query.isBlank()) R.string.empty_group else R.string.no_results), style = T.body.copy(color = C.muted), modifier = Modifier.align(Alignment.Center))
                     else -> LazyVerticalGrid(GridCells.Adaptive(180.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                        itemsIndexed(list, key = { _, p -> p.id }) { _, p -> PosterCard(p, Modifier.fillMaxWidth()) { onOpen(p.id) } }
+                        itemsIndexed(list, key = { _, p -> p.id }) { i, p -> PosterCard(p, Modifier.fillMaxWidth(), spot = if (i == 0) firstPoster else null) { onOpen(p.id) } }
                     }
                 }
             }
@@ -103,8 +109,8 @@ fun PosterBrowse(app: UrtvApp, movies: Boolean, onOpen: (String) -> Unit) {
 }
 
 @Composable
-fun PosterCard(p: Poster, modifier: Modifier = Modifier, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
-    Tv(onClick, modifier.aspectRatio(0.68f), Rd(14), ring = true, lift = 1.05f, restColor = C.surface, focusRequester = focusRequester, onFocus = { if (it) Backdrop.url = p.image }) {
+fun PosterCard(p: Poster, modifier: Modifier = Modifier, focusRequester: FocusRequester? = null, spot: Spot? = null, onClick: () -> Unit) {
+    Tv(onClick, modifier.aspectRatio(0.68f), Rd(14), ring = true, lift = 1.05f, restColor = C.surface, focusRequester = focusRequester, spot = spot, onFocus = { if (it) Backdrop.url = p.image }) {
         PosterArt(p.image, p.title)
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color(0xE6000000))))
         Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {

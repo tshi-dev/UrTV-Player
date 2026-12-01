@@ -38,6 +38,10 @@ import com.urtv.player.ui.T
 import com.urtv.player.ui.Tv
 import com.urtv.player.ui.TvButton
 import com.urtv.player.ui.mutedInk
+import com.urtv.player.ui.focusZone
+import com.urtv.player.ui.FocusStay
+import com.urtv.player.ui.requestSoon
+import androidx.compose.ui.focus.focusProperties
 
 private sealed interface Dest {
     data object Home : Dest
@@ -76,27 +80,35 @@ fun ServerRoot(app: UrtvApp, onLanguage: () -> Unit, onIptv: () -> Unit) {
         return
     }
 
-    val tabFocus = remember { FocusRequester() }
+    val tabFocus = remember { com.urtv.player.ui.Spot() }      // the selected pill: Up from the top of any page lands on it
+    val contentEntry = remember { mutableStateOf<com.urtv.player.ui.Spot?>(null) }
+    val pillsOrder = (libs as? Res.Ok)?.v.orEmpty().take(5)
     LaunchedEffect(current, backend) { ServerBackdrop.item = null; ServerBackdrop.backend = backend }   // screens set it again, after this
-    LaunchedEffect(Unit) { if (cfg == null) runCatching { tabFocus.requestFocus() } }
+    LaunchedEffect(Unit) { if (cfg != null) tabFocus.requestSoon() }     // with no server yet, its page's «add server» button takes the focus
+    com.urtv.player.ui.FocusFallback(remember { { tabFocus.request() } })
     Box(Modifier.fillMaxSize().background(C.bgBrush)) {
         BackdropLayer()      // full-bleed, behind everything
         Column(Modifier.fillMaxSize().padding(horizontal = 72.dp, vertical = 36.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("UrTV", style = T.display.copy(fontSize = 36.sp), modifier = Modifier.padding(end = 32.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // the pills: entered only on the selected one; Up and the two ends go nowhere. «IPTV» is a button: focusing it does nothing.
+                LazyRow(Modifier.focusZone(entry = { tabFocus.orDefault() }, up = { FocusStay }, start = { FocusStay }, end = { FocusStay }), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { Pill(stringResource(R.string.srv_tab_home), top == Dest.Home, if (top == Dest.Home) tabFocus else null) { top = Dest.Home; pushed = emptyList() } }
-                    if (cfg != null) items((libs as? Res.Ok)?.v.orEmpty().take(5), key = { it.id }) { l ->
-                        Pill(l.name, (top as? Dest.Lib)?.lib?.id == l.id) { top = Dest.Lib(l); pushed = emptyList() } }
-                    if (cfg != null) item { Pill(stringResource(R.string.srv_tab_search), top == Dest.Search) { top = Dest.Search; pushed = emptyList() } }
-                    item { Pill(stringResource(R.string.tab_settings), top == Dest.Settings) { top = Dest.Settings; pushed = emptyList() } }
-                    if (!homeOnly) item { Pill(stringResource(R.string.srv_tab_iptv), false) { onIptv() } }
+                    if (cfg != null) items(pillsOrder, key = { it.id }) { l ->
+                        val sel = (top as? Dest.Lib)?.lib?.id == l.id
+                        Pill(l.name, sel, if (sel) tabFocus else null) { top = Dest.Lib(l); pushed = emptyList() } }
+                    if (cfg != null) item { Pill(stringResource(R.string.srv_tab_search), top == Dest.Search, if (top == Dest.Search) tabFocus else null) { top = Dest.Search; pushed = emptyList() } }
+                    item { Pill(stringResource(R.string.tab_settings), top == Dest.Settings, if (top == Dest.Settings) tabFocus else null) { top = Dest.Settings; pushed = emptyList() } }
+                    if (!homeOnly) item { Pill(stringResource(R.string.srv_tab_iptv), false, actOnFocus = false) { onIptv() } }
                 }
                 Spacer(Modifier.weight(1f))
                 cfg?.let { Text(it.name, style = T.small, maxLines = 1) }
             }
             Spacer(Modifier.height(12.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            // the page: Up from its top goes to the SELECTED pill; nothing leaves it sideways or downwards
+            Box(Modifier.weight(1f).fillMaxWidth().focusZone(entry = { contentEntry.value?.orDefault() ?: FocusRequester.Default }, up = { tabFocus.orDefault() },
+                down = { FocusStay }, start = { FocusStay }, end = { FocusStay })) {
+              androidx.compose.runtime.CompositionLocalProvider(com.urtv.player.ui.LocalTabFocus provides tabFocus, com.urtv.player.ui.LocalContentEntry provides contentEntry) {
                 when {
                     current is Dest.Add -> AddServerScreen(app) { pushed = emptyList(); top = Dest.Home }
                     top == Dest.Settings && pushed.isEmpty() -> SettingsScreen(app, onAdd = { onIptv() }, onLanguage = onLanguage, onManageGroups = {}, onManageHome = {}, onAddServer = { pushed = pushed + Dest.Add })
@@ -106,27 +118,29 @@ fun ServerRoot(app: UrtvApp, onLanguage: () -> Unit, onIptv: () -> Unit) {
                     current is Dest.Search -> SearchScreen(backend, ::open)
                     else -> ServerHome(backend, onOpen = ::open, onPlay = { i -> play(i, i.resumeMs, emptyList()) })
                 }
+              }
             }
         }
     }
 }
 
 @Composable
-private fun Pill(label: String, selected: Boolean, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
-    Tv(onClick, Modifier.height(52.dp), Rd(26), selected = selected, onFocus = { if (it) onClick() }, focusRequester = focusRequester) {
+private fun Pill(label: String, selected: Boolean, spot: com.urtv.player.ui.Spot? = null, actOnFocus: Boolean = true, onClick: () -> Unit) {
+    Tv(onClick, Modifier.height(52.dp).focusProperties { up = FocusStay; if (!actOnFocus) down = FocusStay }, Rd(26), selected = selected, onFocus = { if (it && actOnFocus && !selected) onClick() }, spot = spot) {
         Text(label, style = if (selected) T.bodyBold else T.body.copy(color = mutedInk()), modifier = Modifier.align(Alignment.Center).padding(horizontal = 18.dp), maxLines = 1, softWrap = false)
     }
 }
 
 @Composable
 private fun NoServer(onAdd: () -> Unit) {
-    val fr = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+    val fr = remember { com.urtv.player.ui.Spot() }
+    com.urtv.player.ui.ContentEntry(fr)
+    LaunchedEffect(Unit) { fr.requestSoon() }
     Centered {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(stringResource(R.string.srv_none_title), style = T.display)
             Text(stringResource(R.string.srv_none_hint), style = T.body.copy(color = mutedInk()))
-            TvButton(stringResource(R.string.srv_add_server), onAdd, primary = true, focusRequester = fr)
+            TvButton(stringResource(R.string.srv_add_server), onAdd, primary = true, spot = fr)
         }
     }
 }

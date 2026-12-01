@@ -109,18 +109,24 @@ private fun AppContent(app: UrtvApp, onLanguageChanged: () -> Unit) {
             store.takeDueReminders(System.currentTimeMillis()).firstOrNull()?.let { r -> banner = soon.format(r.title, r.channel); kotlinx.coroutines.delay(20_000); banner = null }
         }
     }
-    // Safety net: if nothing holds focus (after a language change/recreate, a list rebuild...) give it to the first focusable
-    // thing a moment later, so a TV remote never meets a dead screen. Not on the players, which manage their own keys.
+    // Safety net: if nothing holds focus (after a language change/recreate, a list rebuild...) give it to the screen's own choice (the
+    // SELECTED tab on the main screen) a moment later, so a TV remote never meets a dead screen. Only a screen that names none gets the
+    // first focusable: on the main screen that would be «الرئيسية», and focusing a tab switches to it. Not on the players, which manage their own keys.
     var anyFocus by remember { mutableStateOf(true) }
     val fm = androidx.compose.ui.platform.LocalFocusManager.current
+    val fallback = remember { mutableStateOf<(() -> Boolean)?>(null) }
     val inPlayer = screen == Screen.Player || screen == Screen.Vod
     LaunchedEffect(anyFocus, screen, tab, inPlayer) {
-        if (!anyFocus && !inPlayer) { kotlinx.coroutines.delay(450); if (!anyFocus) fm.moveFocus(androidx.compose.ui.focus.FocusDirection.Next) }
+        if (!anyFocus && !inPlayer) { kotlinx.coroutines.delay(450); if (!anyFocus && fallback.value?.invoke() != true) fm.moveFocus(androidx.compose.ui.focus.FocusDirection.Next) }
     }
+    androidx.compose.runtime.CompositionLocalProvider(LocalFocusFallback provides fallback) {
     androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().onFocusChanged { anyFocus = it.hasFocus }) {
     androidx.compose.animation.AnimatedContent(if (homeOnly) Screen.Server else screen, transitionSpec = {
         androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.LinearOutSlowInEasing)).togetherWith(androidx.compose.animation.ExitTransition.None)
-    }, label = "screen") { scr -> when (scr) {
+    }, label = "screen") { scr ->
+    // the screen being replaced is still drawn for the 200 ms fade: it can neither take the focus nor act on a key in that time
+    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().inert(scr != (if (homeOnly) Screen.Server else screen))) {
+    when (scr) {
         Screen.Server -> com.urtv.player.server.ServerRoot(app, onLanguage = onLanguageChanged, onIptv = { screen = Screen.Home })
         Screen.Home -> HomeScreen(
             app, tab, { tab = it },
@@ -147,7 +153,7 @@ private fun AppContent(app: UrtvApp, onLanguageChanged: () -> Unit) {
         Screen.Movie -> def?.let { d -> MovieDetail(app, d, detailId, onPlay = { v, at -> playVod(listOf(v), 0, at, Screen.Movie) }, onBack = { screen = Screen.Home }) } ?: run { screen = Screen.Home }
         Screen.Series -> def?.let { d -> SeriesDetail(app, d, detailId, onPlay = { l, i, at -> playVod(l, i, at, Screen.Series) }, onBack = { screen = Screen.Home }) } ?: run { screen = Screen.Home }
         Screen.Vod -> if (vodItems.isEmpty()) screen = Screen.Home else VodPlayerScreen(app, vodItems, vodIndex, vodStart, onExit = { screen = vodBack })
-    } }
+    } } }
     if (screen == Screen.Home && tab == Tab.Home && !homeOnly) app.update.offer?.let { o ->
         Text(androidx.compose.ui.res.stringResource(com.urtv.player.R.string.upd_home_line, o.name), style = T.small,
             modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomCenter).padding(bottom = 18.dp))
@@ -156,6 +162,7 @@ private fun AppContent(app: UrtvApp, onLanguageChanged: () -> Unit) {
     banner?.let { b ->
         androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = 28.dp)
             .background(androidx.compose.ui.graphics.Color(0xF0141619), Rd(16)).padding(horizontal = 28.dp, vertical = 14.dp)) { Text(b, style = T.row) }
+    }
     }
     }
 }

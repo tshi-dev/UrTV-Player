@@ -62,6 +62,11 @@ jobs:
           grep -q MavenArtifactFetcher test.log || exit 1
           echo "::warning::Robolectric jar download failed; retrying once"
           gradle :core:test :app:testDebugUnitTest --no-daemon
+      # Android lint on the app: a NEW error fails the build (older ones are listed in app/lint-baseline.xml); the report is printed on failure
+      - name: Lint
+        run: |
+          set -o pipefail
+          gradle :app:lintDebug --no-daemon 2>&1 | tee lint.log || { cat app/build/reports/lint-results-debug.txt 2>/dev/null | head -150; exit 1; }
       - name: Debug APK (default local debug key, no secrets)
         run: gradle :app:assembleDebug --no-daemon
       - name: "Release build (unsigned - signing happens only from CI secrets) and size budget"

@@ -182,7 +182,10 @@ fun PlayerScreen(app: UrtvApp, queue: List<Channel>, start: Channel, onExit: (Ch
         // A new channel (or a reconnect) must never look like the old picture froze: black it out at once; the banner below names the new channel.
         val opening = !blocked && (status == PlayStatus.Reconnecting || (status == PlayStatus.Loading && !firstFrame))
         if (opening) Box(Modifier.fillMaxSize().background(Color.Black))
-        Box(Modifier.align(Alignment.Center)) {
+        // A side menu (channel list, options, lists) covers the picture: the status text ("could not play", the reason, the spinner) is
+        // hidden behind it rather than showing through faintly; it is back as soon as the menu closes.
+        val menuOpen = overlay == Overlay.Guide || overlay == Overlay.Options || overlay == Overlay.Lists
+        if (!menuOpen) Box(Modifier.align(Alignment.Center)) {
             when {
                 blocked -> Column(horizontalAlignment = Alignment.CenterHorizontally) { Icon(Glyph.Lock, C.muted, 72); Spacer(Modifier.height(12.dp)); Text(stringResource(R.string.group_locked), style = T.title); Text(stringResource(R.string.press_ok_unlock), style = T.small) }
                 status == PlayStatus.Failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(stringResource(R.string.play_failed), style = T.title); WhyLine(cause, ctrl.lastHttpStatus); Text(stringResource(R.string.press_ok_retry), style = T.small) }

@@ -73,6 +73,8 @@ fun Tv(
     lift: Float = 1.03f,
     /** No shadow: for long, fast-scrolling lists. */
     flat: Boolean = false,
+    /** Names this element as a target of the focus graph (see FocusGraph.kt). */
+    spot: Spot? = null,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     val th = LocalTheme.current
@@ -99,16 +101,18 @@ fun Tv(
             .background(fill)
             .let { if (border != null) it.border(border, shape) else it }
             .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
+            .spot(spot)
             .onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) }
+            .okGuard()
             .combinedClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = onLongClick),
     ) { CompositionLocalProvider(LocalFocused provides (focused && solid)) { content(focused) } }
 }
 
 /** Action button. Primary = solid light surface (theme text colour); secondary = quiet layer that lights up on focus. */
 @Composable
-fun TvButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, focusRequester: FocusRequester? = null) {
+fun TvButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, focusRequester: FocusRequester? = null, spot: Spot? = null) {
     val th = LocalTheme.current
-    Tv(onClick, modifier.height(60.dp), Rd(com.urtv.player.data.Theme.RADIUS_BUTTON_DP), focusRequester = focusRequester, restColor = if (primary) th.text else C.surfaceHi) {
+    Tv(onClick, modifier.height(60.dp), Rd(com.urtv.player.data.Theme.RADIUS_BUTTON_DP), focusRequester = focusRequester, spot = spot, restColor = if (primary) th.text else C.surfaceHi) {
         // primary at rest is already the light surface, so its label is the dark colour whether or not it is focused
         val tone = if (primary) T.bodyBold.copy(color = th.bg) else T.bodyBold
         Text(text, style = tone, maxLines = 1, modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp))
@@ -173,7 +177,7 @@ fun FocusField(
     value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier,
     password: Boolean = false, ltr: Boolean = false, leading: @Composable (() -> Unit)? = null,
     imeAction: androidx.compose.ui.text.input.ImeAction = androidx.compose.ui.text.input.ImeAction.Next,
-    focusRequester: FocusRequester? = null, compact: Boolean = false, onUp: (() -> Unit)? = null, hintLocale: String? = null,
+    focusRequester: FocusRequester? = null, compact: Boolean = false, onUp: (() -> Unit)? = null, hintLocale: String? = null, spot: Spot? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
@@ -212,11 +216,12 @@ fun FocusField(
     Row(
         modifier.height(if (compact) 52.dp else 60.dp).clip(shape).background(if (focused) LocalTheme.current.focusFill else C.surface)
             .let { if (focused && LocalTheme.current.focus != FocusStyle.Solid) it.border(3.dp, C.ring, shape) else it }
-            .focusRequester(outer).onFocusChanged { focused = it.hasFocus }
+            .focusRequester(outer).spot(spot).onFocusChanged { focused = it.hasFocus }
             .onPreviewKeyEvent { e: androidx.compose.ui.input.key.KeyEvent ->
                 if (editing || e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
                 else if (e.key == androidx.compose.ui.input.key.Key.DirectionUp && onUp != null) { onUp(); true } else false
             }
+            .okGuard()
             .androidx_clickable(interaction) { editing = true }
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
