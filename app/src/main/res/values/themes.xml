@@ -6,7 +6,8 @@
         <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:windowContentTransitions">false</item>
     </style>
-    <color name="bg">#0B0D12</color>
+    <!-- THEME.md: the family's dark page, so the window is the same colour before the first frame -->
+    <color name="bg">#1E2126</color>
     <!-- FIND_MATCH: translucent, so an ignored call (finishes in onCreate) never flashes or brings the app forward. -->
     <style name="Theme.Urtv.Overlay" parent="Theme.Urtv">
         <item name="android:windowIsTranslucent">true</item>

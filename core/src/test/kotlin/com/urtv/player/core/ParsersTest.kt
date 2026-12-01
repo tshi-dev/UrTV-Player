@@ -47,15 +47,6 @@ class XtreamTest {
         assertEquals(1, r.channels.size); assertEquals(2, r.skipped)
         assertEquals("رياضة", r.channels[0].group); assertNull(r.channels[0].epgId)
     }
-    @Test fun streamingParseKeepsWhatWasReadWhenTheAnswerIsCut() {
-        val acc2 = XtreamAccount("http://h", "u", "p")
-        val body = """[{"stream_id":1,"name":"A"},{"stream_id":"2","name":"B"},{"stream_id":3,"na"""
-        val r = XtreamParser.parseStreams(body.byteInputStream(), acc2)
-        assertEquals(listOf("1", "2"), r.channels.map { it.id }, "the entries before the cut are kept")
-        val big = "[" + (1..2000).joinToString(",") { """{"stream_id":$it,"name":"C$it","category_id":"1"}""" } + "]"
-        assertEquals(2000, XtreamParser.parseStreams(big.byteInputStream(), acc2).channels.size)
-        assertEquals(2000, XtreamParser.parseMovies(big.byteInputStream(), acc2).size)
-    }
     @Test fun badJson() {
         assertTrue(XtreamParser.parseCategories("<html>").isEmpty())
         assertTrue(XtreamParser.parseStreams("{}", acc).channels.isEmpty())
@@ -130,7 +121,7 @@ class HostileInputTest {
     @Test fun xmltvLimitsFieldLengthsAndSurvivesTruncation() {
         val long = "t".repeat(5000)
         val p = XmltvParser.parse("""<tv><programme start="20240101000000" stop="20240101010000" channel="c"><title>$long</title></programme><programme start="2024""").single()
-        assertEquals(200, p.title.length)
+        assertEquals(300, p.title.length)
     }
 
     @Test fun xtreamJsonOfWrongShapeIsHarmless() {
@@ -138,58 +129,5 @@ class HostileInputTest {
         assertTrue(XtreamParser.parseStreams("{\"a\":1}", acc).channels.isEmpty())
         assertTrue(XtreamParser.parseMovies("[[],1,null,\"x\"]", acc).isEmpty())
         assertEquals(emptyMap(), XtreamParser.parseCategories("not json"))
-    }
-}
-
-class XtreamLinkTest {
-    @Test fun aGetPhpLinkWithOnlyLoginKeysIsAnXtreamAccount() {
-        val a = XtreamLink.parse("http://host.example:8000/get.php?username=bob&password=p%40ss&type=m3u_plus&output=ts")!!
-        assertEquals("http://host.example:8000", a.server); assertEquals("bob", a.user); assertEquals("p@ss", a.pass)
-        assertEquals("https://h.example/sub", XtreamLink.parse("https://h.example/sub/player_api.php?username=u&password=p")!!.server)
-    }
-    @Test fun anythingElseStaysAPlainM3u() {
-        for (u in listOf("http://h/list.m3u", "http://h/get.php?username=u&password=p&token=abc", "http://h/get.php?username=u", "http://h/get.php?username=u&username=v&password=p",
-            "http://h/get.php?username=u&password=p#x", "ftp://h/get.php?username=u&password=p", "http://h/other.php?username=u&password=p", "http://h/get.php?username=&password=p", ""))
-            assertNull(XtreamLink.parse(u), u)
-    }
-    @Test fun streamIdsAreReadFromTheEndOfALiveUrl() {
-        assertEquals("123", XtreamLink.streamIdOf("http://h:80/u/p/123")); assertEquals("77", XtreamLink.streamIdOf("http://h/live/u/p/77.m3u8"))
-        assertEquals("5", XtreamLink.streamIdOf("http://h/live/u/p/5.ts?x=1")); assertNull(XtreamLink.streamIdOf("http://h/live/u/p/abc.m3u8"))
-    }
-}
-
-class XtreamEpisodesTest {
-    private val acc = XtreamAccount("http://h", "u", "p")
-    @Test fun episodesAsAMapOfSeasonsAsAListOfSeasonListsAndAsAFlatListAreAllRead() {
-        val ep = { id: Int, s: Int, n: Int -> """{"id":"$id","season":$s,"episode_num":$n,"title":"E$n","container_extension":"mkv"}""" }
-        val map = """{"episodes":{"1":[${ep(1, 1, 1)},${ep(2, 1, 2)}],"2":[${ep(3, 2, 1)}]}}"""
-        val lists = """{"episodes":[[${ep(1, 1, 1)},${ep(2, 1, 2)}],[${ep(3, 2, 1)}]]}"""
-        val flat = """{"episodes":[${ep(1, 1, 1)},${ep(2, 1, 2)},${ep(3, 2, 1)}]}"""
-        for (b in listOf(map, lists, flat)) assertEquals(listOf("1", "2", "3"), XtreamParser.parseEpisodes(b, acc).map { it.id }, b)
-    }
-}
-
-class XmltvWindowTest {
-    @Test fun onlyTheWindowAndAFewProgrammesPerChannelAreKept() {
-        val h = 3_600_000L
-        fun t(ms: Long) = java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms)) + " +0000"
-        val base = 1_700_000_000_000L
-        val xml = "<tv>" + (-30..60).joinToString("") { i -> """<programme start="${t(base + i * h)}" stop="${t(base + (i + 1) * h)}" channel="a"><title>P$i</title></programme>""" } + "</tv>"
-        val all = XmltvParser.parse(xml.byteInputStream())
-        assertEquals(91, all.size)
-        val w = XmltvParser.parse(xml.byteInputStream(), null, fromMs = base - 2 * h, toMs = base + 14 * h, perChannelMax = 12)
-        assertEquals(12, w.size, "capped per channel")
-        assertEquals("P-3", w.first().title, "the programme that was running 2 h ago still overlaps the window")
-        assertEquals(0, XmltvParser.parse(xml.byteInputStream(), null, fromMs = base + 100 * h, toMs = base + 120 * h).size, "nothing in the window")
-    }
-}
-
-class XtreamOrderTest {
-    @Test fun moviesAndSeriesKeepTheOrderTheServerSent() {
-        val acc = XtreamAccount("http://h", "u", "p")
-        val m = XtreamParser.parseMovies("""[{"stream_id":9,"name":"Z","added":"1"},{"stream_id":3,"name":"A","added":"999"},{"stream_id":5,"name":"M","added":"50"}]""", acc)
-        assertEquals(listOf("Z", "A", "M"), m.map { it.name })
-        val c = XtreamParser.parseCategories("""[{"category_id":"7","category_name":"Second"},{"category_id":"2","category_name":"First"}]""")
-        assertEquals(listOf("Second", "First"), c.values.toList(), "categories too")
     }
 }

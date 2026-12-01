@@ -23,7 +23,7 @@ import com.urtv.player.ui.UrtvTheme
  * Extras: home_ar, home_en, away_ar, away_en, competition_ar, competition_en (String), kickoff (Long, epoch ms), channels (String[]).
  */
 class FindMatchActivity : ComponentActivity() {
-    override fun attachBaseContext(base: Context) = super.attachBaseContext(localizedForCaller(base))
+    override fun attachBaseContext(base: Context) = super.attachBaseContext(localized(base, fresh = false))
 
     private fun callerIsUrtv(): Boolean {
         val pkg = callingPackage ?: return false
@@ -43,7 +43,7 @@ class FindMatchActivity : ComponentActivity() {
         setContent {
             val look by app.store.appearance.collectAsState(); val scale by app.store.textScale.collectAsState()
             UrtvTheme(look, scale) {
-                FindMatchRoot(app, req, onPlayed = { setResult(RESULT_OK) }, onSearch = { text, hint -> (application as UrtvApp).handOverSearch(PendingSearch(text.take(MatchFinder.MAX_LEN), hint.take(MatchFinder.MAX_LEN * 2))); startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish(); overridePendingTransition(0, 0) }, onClose = { finish() })
+                FindMatchRoot(app, req, onPlayed = { setResult(RESULT_OK) }, onSearch = { text, hint -> (application as UrtvApp).handOverSearch(PendingSearch(text.take(MatchFinder.MAX_LEN), hint.take(MatchFinder.MAX_LEN * 2))); startActivity(Intent(this, MainActivity::class.java)); finish() }, onClose = { finish() })
             }
         }
     }

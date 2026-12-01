@@ -104,7 +104,7 @@ fun <T> Picker(title: String, options: List<T>, label: @Composable (T) -> String
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
     Box(Modifier.fillMaxSize().padding(0.dp), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().androidxBackground(C.scrim))
-        Column(Modifier.width(520.dp).androidxBackground(C.surface, Rd(20)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.width(com.urtv.player.data.Theme.BOX_W_DP.dp).androidxBackground(C.surface, Rd(com.urtv.player.data.Theme.RADIUS_BOX_DP)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = T.title)
             LazyColumn(Modifier.height(480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(options) { o ->

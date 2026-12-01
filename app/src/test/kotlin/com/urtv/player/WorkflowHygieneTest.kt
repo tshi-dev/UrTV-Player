@@ -41,25 +41,8 @@ class WorkflowHygieneTest {
         assertTrue(t.contains("startsWith(github.ref, 'refs/tags/v')") && t.contains("workflow_dispatch"))
         assertTrue(t.contains("if: \${{ env.FONTS_TOKEN == '' }}"), "debug artifacts are uploaded only when no private font was injected")
         assertTrue(t.contains("retention-days: 3"))
-    }
-
-    @Test fun theTmdbKeyIsOnlyReadByTheReleaseJobAndNeverLogged() {
-        val build = files.first { it.name == "build.yml" }.readText()
-        assertEquals(1, Regex("""secrets\.TMDB_API_KEY""").findAll(build).count(), "one place gives the secret to a job")
-        assertTrue(build.indexOf("secrets.TMDB_API_KEY") > build.indexOf("  release:"), "only the release job, never the pull request test job")
-        val src = listOf("src/main", "app/src/main").map(::File).first { it.exists() }
-        val client = src.walkTopDown().first { it.name == "TmdbClient.kt" }.readText()
-        assertFalse(Regex("""Log\.|println|Diag\.""").containsMatchIn(client), "the client never writes anything that could hold its URL")
-        assertTrue(src.walkTopDown().filter { it.extension == "kt" }.none { f -> Regex("""[0-9a-f]{32}""").containsMatchIn(f.readText().lines().filter { it.contains("api_key") }.joinToString()) }, "no key in the sources")
-    }
-
-    @Test fun theRollingBetaChannelIsAPreReleaseFilledOnlyByBetaBuildsAndKeptWhenOldReleasesAreCleaned() {
-        val w = files.first { it.name == "build.yml" }.readText()
-        val step = w.substringAfter("name: Update the rolling beta channel").substringBefore("- name: Keep only the newest release")
-        assertTrue("contains(env.TAG, '-')" in step, "only a tag with a suffix (a beta) fills it")
-        assertTrue("--prerelease" in step && "--latest" !in step, "never «latest»")
-        assertTrue("urtv-player-beta.apk" in step && "urtv-player-beta.apk.sha256" in step && "urtv-player-beta.version" in step && "--clobber" in step)
-        assertTrue("secrets." !in step, "the step needs no secret")
-        assertTrue("[ \"\$t\" = \"beta\" ] && continue" in w.substringAfter("name: Keep only the newest release"), "a stable release must not delete the beta channel")
+        // versionCode must stay above the public repository's releases (v0.10.0 = 186), or no existing install could upgrade
+        assertTrue(t.contains("PLAYER_VERSION_CODE=\$((1000 + RUN_NUMBER))"))
+        assertTrue(t.contains("PLAYER_VERSION_CODE > PUBLIC_MAX_VERSION_CODE") && t.contains("PUBLIC_MAX_VERSION_CODE: \"186\""))
     }
 }

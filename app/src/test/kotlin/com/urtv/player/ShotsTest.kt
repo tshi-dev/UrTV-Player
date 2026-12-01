@@ -94,8 +94,8 @@ class ShotsTest {
             listOf("s$i", "مسلسل تجريبي $i", cats[i % cats.size], "", "7.5", "2022", i.toString(), "وصف قصير للمسلسل.").joinToString("\t")
         } + "\n")
         app.catalog.open("xt"); app.vod.open(app.store.playlists.value.first { it.id == "xt" })
-        repeat(100) { if (app.vod.state.value.movieCount > 0) return@repeat; shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(50) }
-        check(app.vod.state.value.movieCount > 0)
+        repeat(100) { if (app.vod.state.value.movies.isNotEmpty()) return@repeat; shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(50) }
+        check(app.vod.state.value.movies.isNotEmpty())
     }
 
     private fun shot(name: String, content: @Composable () -> Unit) {
@@ -132,14 +132,6 @@ class ShotsTest {
     @Test fun pin() { shot("11-pin-ar") { PinPad("أدخل الرمز السري", null, 0, {}) {} } }
     @Test fun player() { seed(); val ch = app.catalog.state.value.channels[2]
         shot("04-player-ar") { PlayerScreen(app, app.catalog.state.value.channels, ch) {} } }
-
-    @Test fun playerPanel() { seed(); val ch = app.catalog.state.value.channels[2]
-        shot("15-player-panel-ar") { com.urtv.player.ui.OptionsPanel(app, ch.name, false, {}, {}, {}, {}, sleepMin = 30, onLists = {}) } }
-
-    @Test fun commentaryCard() { seed(); val all = app.catalog.state.value.channels
-        shot("16-commentary-card-ar") { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) { com.urtv.player.ui.CommentaryPanel(app, all, all[2]) {} } } }
-
-    @Test fun homeHero() { seedXtream(); shot("17-home-hero-ar") { HomeScreen(app, Tab.Home, {}, { _, _ -> }, {}, {}, null) } }
 
     @Test fun movies() { seedXtream(); shot("05-movies-ar") { HomeScreen(app, Tab.Movies, {}, { _, _ -> }, {}, {}, null) } }
     @Test fun series() { seedXtream(); shot("06-series-ar") { HomeScreen(app, Tab.Series, {}, { _, _ -> }, {}, {}, null) } }

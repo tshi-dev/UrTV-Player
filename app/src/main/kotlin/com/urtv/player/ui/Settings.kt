@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -67,16 +65,10 @@ fun SettingsScreen(app: UrtvApp, onAdd: () -> Unit, onLanguage: () -> Unit, onMa
     var appearance by remember { mutableStateOf(false) }
     if (appearance) { AppearanceScreen(store) { appearance = false }; return }
     var listTest by remember { mutableStateOf(false) }
-    var perfLog by remember { mutableStateOf(false) }
-    if (perfLog) { PerfLogScreen { perfLog = false }; return }
     if (listTest) { ListTestScreen(app) { listTest = false }; return }
     var selfOffer by remember { mutableStateOf<com.urtv.player.data.Update.Offer?>(null) }
     selfOffer?.let { o -> SelfUpdateScreen(app, o) { selfOffer = null }; return }
     var share by remember { mutableStateOf(false) }
-    var assess by remember { mutableStateOf(false) }
-    var shareBeta by remember { mutableStateOf(false) }
-    if (shareBeta) { ShareScreen(app, beta = true) { shareBeta = false }; return }
-    if (assess) { AssessmentScreen(app, onReport = { shareBeta = true }) { assess = false }; return }
     if (share) { ShareScreen(app) { share = false }; return }
     val offsets by store.epgOffsetMin.collectAsState()
     val start by store.startScreen.collectAsState()
@@ -97,7 +89,6 @@ fun SettingsScreen(app: UrtvApp, onAdd: () -> Unit, onLanguage: () -> Unit, onMa
             when (section) {
                 Section.Server -> serverSettings(app, onAddServer) { removeServer = it }
                 Section.General -> {
-                    item { Setting(stringResource(R.string.perf_log_title), "", stringResource(R.string.perf_log_hint)) { perfLog = true } }
                     item { Setting(stringResource(R.string.set_language), when (lang) { "ar" -> "العربية"; "en" -> "English"; else -> stringResource(R.string.lang_auto) }, stringResource(R.string.set_language_hint)) { store.setLang(com.urtv.player.data.Language.next(lang)); onLanguage() } }
                     if (!homeOnly) item { Setting(stringResource(R.string.set_refresh), if (refresh == 0) stringResource(R.string.manual) else stringResource(R.string.every_hours, refresh)) { store.setRefreshHours(REFRESH[(REFRESH.indexOf(refresh) + 1) % REFRESH.size]) } }
                     if (!homeOnly) item { Setting(stringResource(R.string.set_resume), stringResource(if (resume) R.string.on else R.string.off), stringResource(R.string.set_resume_hint)) { store.setResume(!resume) } }
@@ -114,25 +105,8 @@ fun SettingsScreen(app: UrtvApp, onAdd: () -> Unit, onLanguage: () -> Unit, onMa
                     }
                     item { Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvButton(stringResource(R.string.add_playlist), onAdd, primary = playlists.isEmpty())
-                        if (active != null) TvButton(stringResource(R.string.remove_playlist), { confirmDelete = active })
+                        if (active != null) { TvButton(stringResource(R.string.refresh_now), { app.catalog.refreshActive(); app.vod.open(playlists.firstOrNull { it.id == active }, true) }); TvButton(stringResource(R.string.remove_playlist), { confirmDelete = active }) }
                     } }
-                    // each list is refreshed on its own; «all» does them one after another (channels, then films, then series) so they never compete for the line
-                    if (active != null) item {
-                        val d = playlists.firstOrNull { it.id == active }
-                        val sc = androidx.compose.runtime.rememberCoroutineScope()
-                        Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TvButton(stringResource(R.string.refresh_channels), { app.catalog.refreshActive() })
-                            if (d?.isXtream == true) {
-                                TvButton(stringResource(R.string.refresh_movies), { app.vod.open(d, true, kinds = setOf(com.urtv.player.data.VodRow.MOVIE)) })
-                                TvButton(stringResource(R.string.refresh_series), { app.vod.open(d, true, kinds = setOf(com.urtv.player.data.VodRow.SERIES)) })
-                                TvButton(stringResource(R.string.refresh_now), { sc.launch {
-                                    app.catalog.refreshActive(); kotlinx.coroutines.delay(400); while (app.catalog.state.value.loading) kotlinx.coroutines.delay(300)
-                                    app.vod.open(d, true, kinds = setOf(com.urtv.player.data.VodRow.MOVIE)); kotlinx.coroutines.delay(400); while (app.vod.state.value.loading) kotlinx.coroutines.delay(300)
-                                    app.vod.open(d, true, kinds = setOf(com.urtv.player.data.VodRow.SERIES))
-                                } })
-                            }
-                        }
-                    }
                     if (active != null) {
                         item {
                             val off = offsets[active] ?: 0
@@ -142,7 +116,6 @@ fun SettingsScreen(app: UrtvApp, onAdd: () -> Unit, onLanguage: () -> Unit, onMa
                         }
                         item { Setting(stringResource(R.string.set_groups), "", stringResource(R.string.set_groups_hint)) { onManageGroups() } }
                         item { Setting(stringResource(R.string.lt_row), "", stringResource(R.string.lt_row_hint)) { listTest = true } }
-                        item { Setting(stringResource(R.string.perf_log_title), "", stringResource(R.string.perf_log_hint)) { perfLog = true } }
                         item { val hid by store.hiddenChannels.collectAsState(); val n = hid.count { it.startsWith("$active|") }; if (n > 0) Setting(stringResource(R.string.menu_hidden_row), "$n") { store.clearHiddenChannels(active!!) } }
                     }
                 }
@@ -153,8 +126,6 @@ fun SettingsScreen(app: UrtvApp, onAdd: () -> Unit, onLanguage: () -> Unit, onMa
                     item { Setting(stringResource(R.string.set_prefetch), stringResource(if (prefetch) R.string.on else R.string.off), stringResource(R.string.set_prefetch_hint)) { store.setPrefetch(!prefetch) } }
                     item { Setting(stringResource(R.string.set_tunnel), stringResource(if (tunnel) R.string.on else R.string.off), stringResource(R.string.set_tunnel_hint)) { store.setTunneling(!tunnel) } }
                     item { val alt by store.autoAlt.collectAsState(); Setting(stringResource(R.string.set_autoalt), stringResource(if (alt) R.string.on else R.string.off), stringResource(R.string.set_autoalt_hint)) { store.setAutoAlt(!alt) } }
-                    item { val ss by store.subSize.collectAsState(); Setting(stringResource(R.string.set_sub_size), stringResource(listOf(R.string.sub_small, R.string.size_normal, R.string.size_large, R.string.sub_huge)[ss]), stringResource(R.string.set_sub_size_hint)) { store.setSubSize((ss + 1) % 4) } }
-                    item { val st by store.steadyQuality.collectAsState(); Setting(stringResource(R.string.set_steady), stringResource(if (st) R.string.on else R.string.off), stringResource(R.string.set_steady_hint)) { store.setSteadyQuality(!st) } }
                     item { Setting(stringResource(R.string.set_stats), stringResource(if (statsOn) R.string.on else R.string.off), stringResource(R.string.set_stats_hint)) { store.setStatsOverlay(!statsOn) } }
                 }
                 Section.Appearance -> {
@@ -181,12 +152,9 @@ fun SettingsScreen(app: UrtvApp, onAdd: () -> Unit, onLanguage: () -> Unit, onMa
                 Section.About -> item {
                     Column(Modifier.padding(horizontal = 12.dp).width(900.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Text(stringResource(R.string.about_text), style = T.body.copy(color = C.muted))
-                        Text(stringResource(R.string.about_version, ltr(com.urtv.player.BuildConfig.VERSION_NAME)), style = T.bodyBold)
+                        Text(stringResource(R.string.about_version, com.urtv.player.BuildConfig.VERSION_NAME), style = T.bodyBold)
                         UpdateRow(app) { selfOffer = it }
-                        if (app.integrity == com.urtv.player.data.Integrity.Status.Official) BetaRows(app)
                         Setting(stringResource(R.string.share_row), "", stringResource(R.string.share_row_hint)) { share = true }
-                        if (com.urtv.player.data.Metrics.enabled) Setting(stringResource(R.string.assess_title), "", stringResource(R.string.assess_hint)) { assess = true }
-                        Setting(stringResource(R.string.perf_log_title), "", stringResource(R.string.perf_log_hint)) { perfLog = true }
                         when (app.integrity) {
                             com.urtv.player.data.Integrity.Status.Official -> Text(stringResource(R.string.about_official), style = T.body.copy(color = C.accent))
                             com.urtv.player.data.Integrity.Status.Debug -> Text(stringResource(R.string.about_debug), style = T.body.copy(color = C.muted))
@@ -226,7 +194,7 @@ fun ConfirmDialog(text: String, onYes: () -> Unit, onNo: () -> Unit) {
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
     Box(Modifier.fillMaxSize().background(C.scrim), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(540.dp).background(C.surface, Rd(22)).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.width(com.urtv.player.data.Theme.BOX_W_DP.dp).background(C.surface, Rd(com.urtv.player.data.Theme.RADIUS_BOX_DP)).padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(text, style = T.title)
             Spacer(Modifier.height(28.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { TvButton(stringResource(R.string.no), onNo, focusRequester = fr); TvButton(stringResource(R.string.yes), onYes, primary = true) }
@@ -258,14 +226,12 @@ fun HomeManage(app: UrtvApp, onBack: () -> Unit) {
     val cat by app.catalog.state.collectAsState()
     val isXtream = app.store.playlists.collectAsState().value.firstOrNull { it.id == cat.playlistId }?.isXtream == true
     val groups = remember(cat.channels) { Browse.groups(cat.channels).map { "group:$it" } }
-    val vodS by app.vod.state.collectAsState()
-    val available = listOf("continue", "favs", "recent") + (if (isXtream || vodS.any) listOf("added", "viewed", "trending", "movies", "series") else emptyList()) + groups
+    val available = listOf("continue", "favs", "recent") + (if (isXtream) listOf("movies", "series") else emptyList()) + groups
     val enabled = rows.filter { it in available }
     val full = enabled + available.filter { it !in enabled }
     @Composable fun name(id: String) = when (id) {
         "continue" -> stringResource(R.string.cont_watching); "favs" -> stringResource(R.string.tab_favs); "recent" -> stringResource(R.string.recent_channels)
         "movies" -> stringResource(R.string.tab_movies); "series" -> stringResource(R.string.tab_series)
-        "added" -> stringResource(R.string.row_added); "viewed" -> stringResource(R.string.row_viewed); "trending" -> stringResource(R.string.row_trending)
         else -> id.removePrefix("group:").let { if (it == Browse.OTHER) stringResource(R.string.group_other) else it }
     }
     ManageList(stringResource(R.string.home_customize), stringResource(R.string.home_customize_hint), full.map { it to name(it) }, { it in enabled },
@@ -309,7 +275,7 @@ private fun UpdateRow(app: UrtvApp, onSelf: (com.urtv.player.data.Update.Offer) 
     when {
         handed -> Text(stringResource(R.string.upd_handed), style = T.body.copy(color = C.accent))
         u.kind == com.urtv.player.data.Update.Kind.Available && offer != null && app.integrity == com.urtv.player.data.Integrity.Status.Official ->
-            Setting(stringResource(R.string.upd_available, ltr(offer.name)), "", offer.notes.ifBlank { stringResource(if (offer.via == com.urtv.player.data.Update.Via.Self) R.string.upd_hint_self else R.string.upd_hint) }) {
+            Setting(stringResource(R.string.upd_available, offer.name), "", offer.notes.ifBlank { stringResource(if (offer.via == com.urtv.player.data.Update.Via.Self) R.string.upd_hint_self else R.string.upd_hint) }) {
                 if (offer.via == com.urtv.player.data.Update.Via.Self) { onSelf(offer); return@Setting }
                 val i = android.content.Intent(com.urtv.player.data.Update.ACTION_INSTALL).setPackage(com.urtv.player.data.Update.UPDATE_PACKAGE).putExtra("version_code", offer.code)
                 try { launcher.launch(i) } catch (_: Exception) { app.update = com.urtv.player.data.Update.State(com.urtv.player.data.Update.Kind.NoUrtv) }   // UrTV missing or too old to answer
@@ -317,26 +283,3 @@ private fun UpdateRow(app: UrtvApp, onSelf: (com.urtv.player.data.Update.Offer) 
         else -> Unit
     }
 }
-
-/** «النسخ التجريبية»: off by default; on = the Player also looks at the rolling beta release. «تحقق الآن» says plainly why nothing is offered. */
-@Composable
-private fun BetaRows(app: UrtvApp) {
-    val on by app.store.betaChannel.collectAsState()
-    var busy by remember { mutableStateOf(false) }
-    val sc = androidx.compose.runtime.rememberCoroutineScope()
-    fun check() { if (busy) return; busy = true; sc.launch { withContext(kotlinx.coroutines.Dispatchers.IO) { app.checkForUpdate() }; busy = false } }
-    Setting(stringResource(R.string.beta_channel), stringResource(if (on) R.string.on else R.string.off), stringResource(R.string.beta_channel_hint)) { app.store.setBetaChannel(!on); check() }
-    Setting(stringResource(R.string.upd_check), "", if (busy) stringResource(R.string.upd_checking) else updateReasonText(app.updateReason, on)) { check() }
-}
-
-@Composable
-private fun updateReasonText(r: com.urtv.player.core.SelfUpdate.Reason?, beta: Boolean): String = stringResource(when (r) {
-    null -> R.string.upd_check_hint
-    com.urtv.player.core.SelfUpdate.Reason.Newer -> R.string.upd_reason_newer
-    com.urtv.player.core.SelfUpdate.Reason.UpToDate -> R.string.upd_reason_uptodate
-    com.urtv.player.core.SelfUpdate.Reason.OnNewestBeta -> R.string.upd_reason_newest_beta
-    com.urtv.player.core.SelfUpdate.Reason.NoBetaYet -> R.string.upd_reason_no_beta
-    com.urtv.player.core.SelfUpdate.Reason.NoDowngrade -> R.string.upd_reason_no_downgrade
-    com.urtv.player.core.SelfUpdate.Reason.Network -> R.string.upd_reason_network
-    com.urtv.player.core.SelfUpdate.Reason.Unreadable -> R.string.upd_reason_unreadable
-})

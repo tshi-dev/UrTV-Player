@@ -39,22 +39,17 @@ class TvInputTest {
         val app = ApplicationProvider.getApplicationContext<UrtvApp>()
         shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app.packageName, ComponentActivity::class.java.name))
     }
-    // closing the screen must not decide the test: with the clock paused it may wait for animations that never end, so it gets a short wait and its failure is ignored
-    @After fun tearDown() { runCatching { androidx.test.espresso.IdlingPolicies.setMasterPolicyTimeout(8, java.util.concurrent.TimeUnit.SECONDS); scenario?.close() } }
+    @After fun tearDown() { scenario?.close() }
 
     @Test fun aTextFieldIsOnlyEditableAfterOkNotJustFocused() {
         scenario = ActivityScenario.launch(ComponentActivity::class.java).also { sc -> sc.onActivity { a -> a.setContent { androidx.compose.runtime.CompositionLocalProvider(com.urtv.player.ui.LocalAutoLeaveEdit provides false) { UrtvTheme(com.urtv.player.data.Appearance(), 100) { var v by remember { mutableStateOf("abc") }; FocusField(v, { v = it }, "label") } } } } }
         rule.mainClock.autoAdvance = false       // the focus animations never settle in the test environment: drive the clock by hand
         fun settle(ms: Long = 300) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); rule.mainClock.advanceTimeBy(ms); Thread.sleep(40) }
         settle(); settle()
-        // nothing here waits for Compose to be "idle" (it never is with the clock paused, and a slow machine decides how long that hang lasts): nodes are read directly
-        assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("abc")).fetchSemanticsNodes().isNotEmpty(), "the field is on screen")
+        rule.onNodeWithText("abc").assertIsDisplayed()
         assertEquals(0, rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size, "no editor (and so no keyboard) before OK")
-        fun field() = rule.onAllNodes(androidx.compose.ui.test.hasText("abc") and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().first().config
-        scenario!!.onActivity { field()[androidx.compose.ui.semantics.SemanticsActions.RequestFocus].action?.invoke() }; settle(); settle()
-        scenario!!.onActivity { field()[androidx.compose.ui.semantics.SemanticsActions.OnClick].action?.invoke() }          // OK / D-pad centre
-        var rounds = 0
-        while (rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() && rounds++ < 25) settle()           // a slow machine needs more frames, not a different test
+        rule.onNodeWithText("abc").performClick()                  // OK / D-pad centre
+        settle(); settle(); settle()
         assertEquals(1, rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size, "OK opens the editor")
     }
 

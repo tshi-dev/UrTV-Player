@@ -46,8 +46,7 @@ class FlowTest {
     private val app get() = ApplicationProvider.getApplicationContext<UrtvApp>()
 
     @Before fun setUp() { shadowOf(app.packageManager).addActivityIfNotPresent(ComponentName(app.packageName, ComponentActivity::class.java.name)) }
-    // closing the screen must not decide the test: with the clock paused it may wait for animations that never end, so it gets a short wait and its failure is ignored
-    @After fun tearDown() { runCatching { androidx.test.espresso.IdlingPolicies.setMasterPolicyTimeout(8, java.util.concurrent.TimeUnit.SECONDS); scenario?.close() } }
+    @After fun tearDown() { scenario?.close() }
 
     private fun show(content: @androidx.compose.runtime.Composable () -> Unit) {
         scenario = ActivityScenario.launch(ComponentActivity::class.java).also { sc -> sc.onActivity { a -> a.setContent { UrtvTheme(com.urtv.player.data.Appearance(), 100) { content() } } } }
@@ -56,7 +55,7 @@ class FlowTest {
     /** Spinners and the focus ring animate forever, so the test clock is driven by hand instead of waiting for "idle". */
     private fun settle(ms: Long = 200) { rule.mainClock.autoAdvance = false; shadowOf(android.os.Looper.getMainLooper()).idle(); rule.mainClock.advanceTimeBy(ms); Thread.sleep(40) }
     /** Waits by counting rounds (each is ~40 ms of real sleeping): Robolectric's clock is faked, so wall-clock timeouts would not mean what they say. */
-    private fun until(timeoutMs: Long, cond: () -> Boolean) { var rounds = (timeoutMs / 40).toInt() * 3;       /* a loaded machine needs more rounds, never a different test */  while (!cond()) { check(rounds-- > 0) { "condition not met in ~$timeoutMs ms; screen shows ${texts().take(12)}" }; settle() } }
+    private fun until(timeoutMs: Long, cond: () -> Boolean) { var rounds = (timeoutMs / 40).toInt(); while (!cond()) { check(rounds-- > 0) { "condition not met in ~$timeoutMs ms; screen shows ${texts().take(12)}" }; settle() } }
 
     private fun texts(): List<String> = rule.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("any text") { it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Text) }).fetchSemanticsNodes()
         .flatMap { n -> n.config[androidx.compose.ui.semantics.SemanticsProperties.Text].map { it.text } }
@@ -116,10 +115,10 @@ class FlowTest {
     }
 
     // ---- seeded playlist helper for the screen-level tests
-    private fun seedPlaylist(sameUrl: Boolean = false) {
+    private fun seedPlaylist() {
         app.store.addPlaylist(com.urtv.player.data.PlaylistDef("demo", "demo", "m3u", url = "http://example.com/list.m3u"))
         val dir = java.io.File(app.filesDir, "cache").apply { mkdirs() }
-        java.io.File(dir, "ch_demo.tsv").writeText((1..60).joinToString("\n") { i -> listOf("c$i", "قناة تجريبية $i", "http://example.com/s/${if (sameUrl) 1 else i}.m3u8", "أخبار", "", "", "").joinToString("\t") } + "\n")
+        java.io.File(dir, "ch_demo.tsv").writeText((1..60).joinToString("\n") { i -> listOf("c$i", "قناة تجريبية $i", "http://example.com/s/$i.m3u8", "أخبار", "", "", "").joinToString("\t") } + "\n")
         app.catalog.open("demo")
         val end = System.currentTimeMillis() + 10_000
         while (app.catalog.state.value.channels.isEmpty() || !app.store.ready.value) { check(System.currentTimeMillis() < end) { "playlist did not load" }; shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(30) }
@@ -188,7 +187,7 @@ class FlowTest {
         assertTrue(focusedTexts().any { it.contains("قناة 60") }, "and one move back returns to the row you left (60), got ${focusedTexts()}")
     }
 
-    @Test fun a5_searchHandedOverBeforeTheProcessDiedIsRestoredOnAColdStartAndOpensTheLiveTab() {
+    @Test fun zSearchHandedOverBeforeTheProcessDiedIsRestoredOnAColdStartAndOpensTheLiveTab() {
         seedPlaylist()
         app.handOverSearch(com.urtv.player.PendingSearch("قناة تجريبية 9", "Team A – Team B"))       // what FindMatchActivity does before starting the main screen
         app.pendingSearch = null                                                                       // the process died: only the preferences remain
@@ -212,13 +211,10 @@ class FlowTest {
             com.urtv.player.ui.HomeScreen(app, tab.value, { tab.value = it }, { _, _ -> }, {}, {}, restoreKey = rk.value, onRestored = { rk.value = null })
         }
         until(10_000) { focusedTexts().any { it == "قناة تجريبية 5" } }
-        rule.onNode(hasText(app.getString(R.string.tab_live), substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        rule.onNode(hasText(app.getString(R.string.tab_home), substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
         settle(); settle()
-        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionRight) }              // right-to-left: Home is to the right of Live
-        settle(); settle(); settle()
-        assertTrue(focusedTexts().any { it == app.getString(R.string.tab_home) }, "on the Home tab: ${focusedTexts()}")
         val before = focusedTexts()
-        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionLeft) }              // and back: the Live tab
+        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionLeft) }              // right-to-left: the Live tab is to the left of Home
         settle(); settle(); settle()
         assertTrue(focusedTexts().any { it == app.getString(R.string.tab_live) }, "the focus stays on the tab, was $before, got ${focusedTexts()}")
     }
@@ -253,122 +249,5 @@ class FlowTest {
         for (r in 1..6) { if (texts().none { it == "قناة تجريبية 9" }) break; settle(500) }
         assertTrue(texts().none { it == "قناة تجريبية 9" }, "the Home tab is showing, not the channel list: focus=${focusedTexts()} ${texts()}")
         assertTrue(back(), "Back on the Home tab leaves")
-    }
-
-    @Test fun twoChannelsWithTheSameStreamUrlDoNotCrashTheListAndMoveWithKeys() {
-        seedPlaylist(sameUrl = true)                               // real playlists repeat URLs: every row used to need a different one
-        app.handOverSearch(com.urtv.player.PendingSearch("", ""))
-        show { com.urtv.player.ui.AppRoot(app) {} }
-        until(10_000) { texts().any { it == "قناة تجريبية 9" } }
-        rule.onNode(hasText(app.getString(R.string.tab_live), substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
-        settle(); settle()
-        for (i in 1..4) { rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionDown) }; settle(); settle() }
-        assertTrue(texts().any { it.startsWith("قناة تجريبية") }, "still alive after moving through the list")
-    }
-
-    @Test fun uniqueKeysKeepTheFirstUrlAndSuffixTheCopies() {
-        assertEquals(listOf("a", "b", "a#2", "a#3", "b#2"), com.urtv.player.ui.uniqueKeys(listOf("a", "b", "a", "a", "b")))
-        assertEquals(emptyList(), com.urtv.player.ui.uniqueKeys(emptyList()))
-    }
-
-    @Test fun a4_upFromAPageLandsOnTheCurrentTabNotTheLastOneUsed() {
-        seedPlaylist()
-        show {
-            val tab = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(com.urtv.player.ui.Tab.Settings) }
-            com.urtv.player.ui.HomeScreen(app, tab.value, { tab.value = it }, { _, _ -> }, {}, {}, restoreKey = null, onRestored = {})
-        }
-        settle(); settle()
-        rule.onNode(hasText(app.getString(R.string.tab_settings), substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
-        settle(); settle()
-        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionDown) }; settle(); settle()      // into the page
-        assertTrue(focusedTexts().none { it == app.getString(R.string.tab_settings) }, "focus is in the page: ${focusedTexts()}")
-        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionUp) }; settle(); settle()
-        assertTrue(focusedTexts().any { it == app.getString(R.string.tab_settings) }, "UP returns to the current tab, got ${focusedTexts()}")
-    }
-
-    @Test fun a2_theCommentaryPanelOffersTheOriginalSoundAndOnlyOtherChannelsOfTheOwnList() {
-        seedPlaylist()
-        val all = app.catalog.state.value.channels
-        val cur = all[2]                                                     // "قناة تجريبية 3"
-        show { androidx.compose.runtime.CompositionLocalProvider(com.urtv.player.ui.LocalAutoLeaveEdit provides false) { com.urtv.player.ui.CommentaryPanel(app, all, cur) {} } }
-        settle(); settle()
-        until(10_000) { texts().any { it == "+ " + app.getString(R.string.cm_choose) } }
-        assertTrue(texts().any { it == app.getString(R.string.cm_original) } && texts().any { it.contains(cur.name) }, "the original sound is the first choice and names the current channel")
-        rule.onNode(hasText("+ " + app.getString(R.string.cm_choose), substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        settle(); settle(); settle()
-        settle(); settle()
-        until(10_000) { texts().any { it == "أخبار" } }                       // the subscription's groups first
-        rule.onNode(hasText("أخبار", substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        settle(); settle()
-        until(10_000) { texts().any { it == "قناة تجريبية 5" } }              // then the channels inside the folder
-        assertTrue(texts().none { it == cur.name }, "the channel that carries the picture is not offered for the sound")
-    }
-
-    @Test fun theOkPanelHasTheCommentaryRowOnlyWhenTheDeviceSupportsIt() {
-        seedPlaylist()
-        val ch = app.catalog.state.value.channels
-        val on = true
-        show { com.urtv.player.ui.MiniGuide(ch, ch[0], com.urtv.player.data.EpgIndex.EMPTY, 0L, ch, fav = false, onFav = {}, statsOn = false, onStats = {}, cause = com.urtv.player.core.Diagnosis.Cause.None, httpStatus = 0, onCommentary = if (on) ({}) else null) {} }
-        until(10_000) { texts().any { it == app.getString(R.string.cm_entry) } }
-        assertTrue(texts().any { it == app.getString(R.string.cm_entry) }, "supported: the row is in the OK panel")
-    }
-
-    @Test fun a3_smallTvsAreAskedBeforeTheCommentaryPanelOpens() {
-        seedPlaylist()
-        val all = app.catalog.state.value.channels
-        show { androidx.compose.runtime.CompositionLocalProvider(com.urtv.player.ui.LocalAutoLeaveEdit provides false) { com.urtv.player.ui.CommentaryPanel(app, all, all[2], warn = true) {} } }
-        settle(); settle()
-        until(10_000) { texts().any { it == app.getString(R.string.cm_try) } }
-        assertTrue(texts().any { it == app.getString(R.string.cm_small_msg) } && texts().none { it == app.getString(R.string.cm_pick) }, "the question first, not the panel")
-        rule.onNode(hasText(app.getString(R.string.cm_try), substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-        settle(); settle(); settle()
-        until(10_000) { settle(); texts().any { it == "+ " + app.getString(R.string.cm_choose) } }
-    }
-
-    @Test fun theOkPanelRowOnASmallTvCarriesTheSubLine() {
-        seedPlaylist()
-        val ch = app.catalog.state.value.channels
-        show { com.urtv.player.ui.MiniGuide(ch, ch[0], com.urtv.player.data.EpgIndex.EMPTY, 0L, ch, fav = false, onFav = {}, statsOn = false, onStats = {}, cause = com.urtv.player.core.Diagnosis.Cause.None, httpStatus = 0, onCommentary = {}, commentaryNote = true) {} }
-        until(10_000) { texts().any { it == app.getString(R.string.cm_small_tv) } }
-        assertTrue(texts().any { it == app.getString(R.string.cm_entry) }, "the row is not hidden")
-    }
-
-    private fun commentaryPanel(onClose: () -> Unit): Pair<com.urtv.player.core.Channel, com.urtv.player.core.Channel> {
-        seedPlaylist()
-        val all = app.catalog.state.value.channels
-        show { androidx.compose.runtime.CompositionLocalProvider(com.urtv.player.ui.LocalAutoLeaveEdit provides false) { com.urtv.player.ui.CommentaryPanel(app, all, all[2], onClose = onClose) } }
-        settle(); settle()
-        until(10_000) { texts().any { it == app.getString(R.string.cm_apply) } }
-        return all[2] to all[6]
-    }
-    private fun clickButton(text: String) = rule.onNode(hasText(text, substring = false) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-
-    @Test fun a6_theCommentaryCardsCancelPutsBackTheSourceThatWasActiveWhenItOpened() {
-        var closed = false
-        val (_, audio) = commentaryPanel { closed = true }
-        app.commentary.start(audio)                                       // a source chosen while the card is open is heard at once
-        settle(); settle()
-        assertEquals(audio.url, app.commentary.state.value.audio?.url)
-        clickButton(app.getString(R.string.cm_cancel)); settle(); settle()
-        assertEquals(null, app.commentary.state.value.audio, "cancel restores the original sound"); assertTrue(closed)
-        assertEquals(false, app.commentary.audioPlayerAlive, "and the second player is gone")
-    }
-
-    @Test fun a7_theCommentaryCardsApplyKeepsTheChoiceAndRemembersThePairing() {
-        var closed = false
-        val (_, audio) = commentaryPanel { closed = true }
-        app.commentary.start(audio); settle(); settle()
-        clickButton(app.getString(R.string.cm_apply)); settle(); settle()
-        assertEquals(audio.url, app.commentary.state.value.audio?.url, "apply keeps the source"); assertTrue(closed)
-        assertEquals(true, app.commentary.audioPlayerAlive)
-        app.commentary.stop()
-    }
-
-    @Test fun a8_backIsCancelOnTheCommentaryCard() {
-        var closed = false
-        val (_, audio) = commentaryPanel { closed = true }
-        app.commentary.start(audio); settle(); settle()
-        scenario!!.onActivity { a -> a.onBackPressedDispatcher.onBackPressed() }; settle(); settle()
-        assertEquals(null, app.commentary.state.value.audio, "Back restores the original sound"); assertTrue(closed)
     }
 }

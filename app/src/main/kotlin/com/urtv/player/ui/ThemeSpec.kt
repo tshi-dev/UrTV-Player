@@ -38,6 +38,16 @@ data class ThemeSpec(
     val background: BgStyle,
     val outlineAtRest: Boolean,
     val font: FontFamily = Fonts.current,
+    /** THEME.md's own second-line colour on the family looks (Default, Light); null = text at [mutedAlpha] */
+    val sub: Color? = null,
+    /** second lines on the solid focus fill; null = [onFocusSolid] at [mutedAlpha] */
+    val onFocusSub: Color? = null,
+    /** THEME.md's hairline round boxes, buttons and cards on the family looks */
+    val line: Color? = null,
+    /** THEME.md's button / row at rest (opaque, over the page) on the family looks */
+    val button: Color? = null,
+    /** corner scale on top of [cornerScale]: the family looks use THEME.md's 14 dp buttons and 22 dp box (see [com.urtv.player.ui.Rd]) */
+    val family: Boolean = false,
 ) {
     val solidFocus get() = focus == FocusStyle.Solid
     val focusFill get() = if (solidFocus) focusSolid else focusSoft
@@ -87,6 +97,7 @@ private fun base(t: ThemeId) = when (t) {
 
 /** Eight tasteful accents. Each is adjusted per theme, so it always stays readable (see ThemeContrastTest). */
 fun accentBase(a: AccentId): Color = rgb(when (a) {
+    AccentId.Ink -> 0xF2F2F2
     AccentId.Blue -> 0x0A84FF
     AccentId.Teal -> 0x1FB5A8
     AccentId.Green -> 0x34C759
@@ -97,11 +108,43 @@ fun accentBase(a: AccentId): Color = rgb(when (a) {
     AccentId.Violet -> 0x9D8CFF
 })
 
+private fun c(argb: Int) = Color(argb)
+
+/** The family looks (THEME.md): Default is the soft dark, Light the switched light. The other looks stay the person's own choice. */
+private fun family(t: ThemeId): com.urtv.player.data.Theme? = when (t) {
+    ThemeId.Default -> com.urtv.player.data.Theme.DARK
+    ThemeId.Light -> com.urtv.player.data.Theme.LIGHT
+    else -> null
+}
+
+private fun familySpec(a: Appearance, f: com.urtv.player.data.Theme): ThemeSpec {
+    val T = com.urtv.player.data.Theme
+    val page = c(f.page); val box = c(f.box); val button = c(T.over(f.button, f.page))
+    // The Soft/Glow focus fill is the box's raised layer: the ink at a whisper over the page.
+    val soft = c(T.over((0x1A shl 24) or (f.text and 0xFFFFFF), f.page))
+    val surfaces = listOf(page, box, button, soft)
+    val ink = c(f.text)
+    val accent = if (a.accent == AccentId.Ink) ink else ensureContrast(accentBase(a.accent), surfaces, 4.5, towardWhite = f.dark)
+    val dark = c(0xFF0B0B0C.toInt())
+    return ThemeSpec(
+        id = a.theme, dark = f.dark, bg = page, bgTop = page, surface = box, surfaceHi = button,
+        text = ink, mutedAlpha = 0.7f, accent = accent,
+        onAccent = if (contrast(dark, accent) >= contrast(Color.White, accent)) dark else Color.White,
+        danger = c(f.warn),
+        focusSolid = c(T.over(f.focus, f.page)), onFocusSolid = c(f.onFocus), focusSoft = soft, ring = c(T.over(f.focus, f.page)),
+        scrim = if (f.dark) Color(0xCC15171B) else Color(0xB3ECEDEF), focus = a.focus,
+        cornerScale = if (a.corner == CornerStyle.Square) 0.2f else 1f,
+        background = a.background, outlineAtRest = false,
+        sub = c(f.sub), onFocusSub = c(f.onFocusSub), line = c(f.line), button = button, family = true,
+    )
+}
+
 fun resolveSpec(a: Appearance): ThemeSpec {
+    family(a.theme)?.let { return familySpec(a, it) }
     val b = base(a.theme)
     val bg = rgb(b.bg); val surface = rgb(b.surface); val hi = rgb(b.hi); val soft = rgb(b.soft)
     val surfaces = listOf(bg, surface, hi, soft)
-    val accent = ensureContrast(accentBase(a.accent), surfaces, b.minContrast, towardWhite = b.dark)
+    val accent = if (a.accent == AccentId.Ink) rgb(b.text) else ensureContrast(accentBase(a.accent), surfaces, b.minContrast, towardWhite = b.dark)
     val dark = rgb(0x0B0B0C)
     val onAccent = if (contrast(dark, accent) >= contrast(Color.White, accent)) dark else Color.White
     return ThemeSpec(

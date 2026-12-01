@@ -51,16 +51,16 @@ object C {
     val danger get() = spec.danger
     val scrim get() = spec.scrim
     val text get() = spec.text
-    val muted get() = spec.text.copy(alpha = spec.mutedAlpha)
+    val muted get() = spec.sub ?: spec.text.copy(alpha = spec.mutedAlpha)
     /** 45 % text: numbers, counts, hints. */
     val faint get() = spec.text.copy(alpha = if (spec.mutedAlpha > 0.8f) 0.7f else 0.45f)
     /** Layers over any background: quiet fill for the nav pill and the selected item, and hairlines. */
     val glass get() = spec.text.copy(alpha = 0.07f)
     val glass2 get() = spec.text.copy(alpha = 0.13f)
-    val hairline get() = spec.text.copy(alpha = 0.08f)
+    val hairline get() = spec.line ?: spec.text.copy(alpha = 0.08f)
     /** Text colour on the focused fill (dark on the solid light fill, the normal text colour otherwise). */
     val onFocus get() = spec.onFocus
-    val onFocus2 get() = spec.onFocus.copy(alpha = 0.72f)
+    val onFocus2 get() = if (spec.solidFocus) spec.onFocusSub ?: spec.onFocus.copy(alpha = 0.72f) else spec.onFocus.copy(alpha = 0.72f)
     val onFocus3 get() = spec.onFocus.copy(alpha = 0.5f)
     /** Fill of the thin progress bars and now-lines. */
     val accentBrush: Brush get() = SolidColor(spec.accent)
@@ -77,7 +77,10 @@ object C {
 
 /** Ink for text/icons: dark on a solid focus fill, the theme text colour otherwise. */
 @Composable fun ink(): Color = if (LocalFocused.current) LocalTheme.current.onFocus else LocalTheme.current.text
-@Composable fun mutedInk(): Color = ink().copy(alpha = LocalTheme.current.mutedAlpha)
+@Composable fun mutedInk(): Color {
+    val th = LocalTheme.current
+    return if (LocalFocused.current) (if (th.solidFocus) th.onFocusSub else null) ?: ink().copy(alpha = th.mutedAlpha) else th.sub ?: ink().copy(alpha = th.mutedAlpha)
+}
 /** Accent as text/icon; on a solid focus fill the accent would not reach contrast, so it follows the ink. */
 @Composable fun accentInk(): Color = if (LocalFocused.current && LocalTheme.current.solidFocus) LocalTheme.current.onFocusSolid else LocalTheme.current.accent
 @Composable fun dangerInk(): Color = if (LocalFocused.current && LocalTheme.current.solidFocus) LocalTheme.current.onFocusSolid else LocalTheme.current.danger
@@ -95,7 +98,7 @@ object T {
     val body @Composable get() = s(24, 34, FontWeight.Normal, f, ink())
     val bodyBold @Composable get() = s(24, 34, FontWeight.Medium, f, ink())
     val small @Composable get() = s(21, 30, FontWeight.Normal, f, mutedInk())
-    val tiny @Composable get() = s(18, 26, FontWeight.Normal, f, mutedInk().copy(alpha = 0.64f * LocalTheme.current.mutedAlpha / 0.7f))
+    val tiny @Composable get() = s(18, 26, FontWeight.Normal, f, mutedInk().let { if (LocalTheme.current.sub != null) it else it.copy(alpha = 0.64f * LocalTheme.current.mutedAlpha / 0.7f) })
 }
 
 @Composable

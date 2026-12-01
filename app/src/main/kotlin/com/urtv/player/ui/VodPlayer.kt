@@ -64,10 +64,6 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
     var options by remember { mutableStateOf(false) }
     var firstStart by remember { mutableLongStateOf(startMs) }
     var seekStreak by remember { mutableStateOf(0) }
-    // scrubbing like a standard player: each press moves a marker on the bar, the picture jumps once, a moment after the last press (or at OK) — not a seek per key press
-    var pending by remember(idx) { mutableStateOf<Long?>(null) }
-    var pendingTick by remember { mutableStateOf(0) }
-    var noSeek by remember(idx) { mutableStateOf(false) }        // this stream cannot be seeked (the server does not answer range requests): said on the bar instead of doing nothing
     var dismissedNext by remember { mutableStateOf(-1) }
     val root = remember { FocusRequester() }
     var sleepMin by remember { mutableStateOf(0) }
@@ -77,7 +73,7 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
     val ended by ctrl.ended.collectAsState()
     val attempt by ctrl.attempt.collectAsState()
 
-    LaunchedEffect(item.url) { ctrl.trackKey(item.key); app.store.bumpViews(item.seriesId?.takeIf { it.isNotEmpty() }?.let { vodKey(item.pid, it) } ?: item.key); ctrl.playVod(item.title, item.url, firstStart); firstStart = 0; bar = true; tick++ }
+    LaunchedEffect(item.url) { ctrl.playVod(item.title, item.url, firstStart); firstStart = 0; bar = true; tick++ }
     LaunchedEffect(item.url) {
         var n = 0
         while (true) {
@@ -107,14 +103,10 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
     DisposableEffect(Unit) { onDispose { ctrl.stop() } }
     BackHandler { if (options) options = false else if (dur > 0 && dur - pos in 1..12_000 && idx + 1 < items.size && dismissedNext != idx) dismissedNext = idx else if (bar && !paused) bar = false else onExit() }
 
-    LaunchedEffect(pendingTick) { val t = pending ?: return@LaunchedEffect; delay(450); ctrl.player?.seekTo(t); pos = t; pending = null; tick++ }
-    fun commitSeek() { val t = pending ?: return; ctrl.player?.seekTo(t); pos = t; pending = null; tick++ }
-
     fun seek(deltaMs: Long) {
         val p = ctrl.player ?: return
-        if (!p.isCurrentMediaItemSeekable) { noSeek = true; bar = true; tick++; android.util.Log.i("UrTVPerf", "vod seek: stream is not seekable"); return }
-        val target = ((pending ?: p.currentPosition) + deltaMs).coerceIn(0, if (dur > 0) (dur - 1000).coerceAtLeast(0) else Long.MAX_VALUE)
-        pending = target; bar = true; tick++; pendingTick++
+        val target = (p.currentPosition + deltaMs).coerceIn(0, if (dur > 0) dur - 1000 else Long.MAX_VALUE)
+        p.seekTo(target); pos = target; bar = true; tick++
     }
 
     Box(
@@ -124,7 +116,7 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
             when (e.nativeKeyEvent.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { seekStreak++; seek(-(if (seekStreak > 12) 60_000L else if (seekStreak > 4) 30_000L else 10_000L)); true }
                 KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekStreak++; seek(if (seekStreak > 12) 60_000L else if (seekStreak > 4) 30_000L else 10_000L); true }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (pending != null) { commitSeek(); bar = true } else if (items.getOrNull(idx + 1) != null && dur > 0 && dur - pos in 1..12_000) { idx++ } else { ctrl.togglePause(); bar = true; tick++ }; true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (items.getOrNull(idx + 1) != null && dur > 0 && dur - pos in 1..12_000) { idx++ } else { ctrl.togglePause(); bar = true; tick++ }; true }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> { ctrl.togglePause(); bar = true; tick++; true }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_INFO -> { bar = true; tick++; true }
                 KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> { options = true; true }
@@ -137,10 +129,10 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
         VideoSurface(ctrl)
         if (app.store.statsOverlay.collectAsState().value) StatsOverlay(ctrl, Modifier.align(Alignment.TopStart).padding(40.dp))
         val sub by ctrl.cue.collectAsState()
-        if (sub.isNotBlank()) SubtitleText(sub, app.store, Modifier.align(Alignment.BottomCenter).padding(bottom = 260.dp, start = 240.dp, end = 240.dp))
+        if (sub.isNotBlank()) Text(sub, style = T.title.copy(color = Color.White), modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 260.dp, start = 240.dp, end = 240.dp).background(Color(0x99000000), Rd(8)).padding(horizontal = 14.dp, vertical = 4.dp))
         Box(Modifier.align(Alignment.Center)) {
             when {
-                status == PlayStatus.Failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(stringResource(R.string.play_failed), style = T.title); val fr by ctrl.failure.collectAsState(); FailureText(fr, Modifier.padding(top = 8.dp)); Text(stringResource(R.string.press_ok_retry), style = T.small) }
+                status == PlayStatus.Failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(stringResource(R.string.play_failed), style = T.title); Text(stringResource(R.string.press_ok_retry), style = T.small) }
                 status == PlayStatus.Reconnecting -> Column(horizontalAlignment = Alignment.CenterHorizontally) { Spinner(); Text(stringResource(R.string.reconnecting, attempt, com.urtv.player.player.PlayerController.MAX_ATTEMPTS), style = T.body) }
                 status == PlayStatus.Loading -> Spinner()
                 paused -> Text("❚❚", style = T.display)
@@ -153,13 +145,11 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
                     if (item.kind == "episode" && item.season > 0) Chip(stringResource(R.string.se_badge, item.season, item.episode))
                 }
                 if (item.episodeTitle.isNotBlank()) Text(item.episodeTitle, style = T.small)
-                if (noSeek) Text(stringResource(R.string.vod_no_seek), style = T.small.copy(color = C.accent))
                 Spacer(Modifier.height(12.dp))
-                val shownPos = pending ?: pos
-                ProgressBar(if (dur > 0) (shownPos / dur.toFloat()).coerceIn(0f, 1f) else 0f)
+                ProgressBar(if (dur > 0) pos / dur.toFloat() else 0f)
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth()) {
-                    Text(clock(shownPos) + (pending?.let { "   " + (if (it >= pos) "+" else "−") + clock(kotlin.math.abs(it - pos)) } ?: ""), style = if (pending != null) T.bodyBold.copy(color = C.accent) else T.small); Spacer(Modifier.weight(1f)); Text(if (dur > 0) clock(dur) else "", style = T.small)
+                    Text(clock(pos), style = T.small); Spacer(Modifier.weight(1f)); Text(if (dur > 0) clock(dur) else "", style = T.small)
                 }
             }
         }
@@ -167,7 +157,7 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
         val left = if (dur > 0) dur - pos else Long.MAX_VALUE
         val showNext = nextItem != null && left in 1..12_000 && dismissedNext != idx && !options
         AnimatedVisibility(showNext, Modifier.align(Alignment.BottomEnd).padding(end = 84.dp, bottom = 110.dp), enter = fadeIn(), exit = fadeOut()) {
-            Column(Modifier.width(560.dp).background(C.surface, Rd(18)).padding(22.dp)) {
+            Column(Modifier.width(560.dp).background(Color(0xE6141619), Rd(18)).padding(22.dp)) {
                 Text(stringResource(R.string.next_ep_in, (left / 1000).toInt().coerceAtLeast(1)), style = T.small)
                 Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (nextItem != null && nextItem.season > 0) Chip(stringResource(R.string.se_badge, nextItem.season, nextItem.episode))
@@ -177,7 +167,7 @@ fun VodPlayerScreen(app: UrtvApp, items: List<VodPlay>, start: Int, startMs: Lon
             }
         }
         AnimatedVisibility(options, Modifier.align(Alignment.CenterEnd), enter = fadeIn(), exit = fadeOut()) {
-            OptionsPanel(app, item.title, null, {}, null, speed = ctrl.speed.collectAsState().value, onSpeed = { ctrl.cycleSpeed() }, onReload = { ctrl.retryNow() }, onClose = { options = false }, sleepMin = sleepMin, onSleep = { sleepMin = SLEEP_STEPS[(SLEEP_STEPS.indexOf(sleepMin) + 1) % SLEEP_STEPS.size] })
+            OptionsPanel(app, item.title, null, {}, null, onReload = { ctrl.retryNow() }, onClose = { options = false }, sleepMin = sleepMin, onSleep = { sleepMin = SLEEP_STEPS[(SLEEP_STEPS.indexOf(sleepMin) + 1) % SLEEP_STEPS.size] })
         }
     }
 }

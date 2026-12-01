@@ -51,7 +51,7 @@ import com.urtv.player.data.ThemeId
     ThemeId.Sand -> R.string.theme_sand; ThemeId.Light -> R.string.theme_light; ThemeId.HighContrast -> R.string.theme_hc
 }
 @StringRes fun accentName(a: AccentId) = when (a) {
-    AccentId.Blue -> R.string.accent_blue; AccentId.Teal -> R.string.accent_teal; AccentId.Green -> R.string.accent_green
+    AccentId.Ink -> R.string.accent_ink; AccentId.Blue -> R.string.accent_blue; AccentId.Teal -> R.string.accent_teal; AccentId.Green -> R.string.accent_green
     AccentId.Gold -> R.string.accent_gold; AccentId.Amber -> R.string.accent_amber; AccentId.Coral -> R.string.accent_coral
     AccentId.Rose -> R.string.accent_rose; AccentId.Violet -> R.string.accent_violet
 }

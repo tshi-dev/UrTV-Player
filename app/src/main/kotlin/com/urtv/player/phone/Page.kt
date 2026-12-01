@@ -6,13 +6,16 @@ object Page {
 
     private fun wrap(body: String) = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>UrTV</title><style>
-body{margin:0;background:#0b0d12;color:#f3f5fa;font:18px/1.6 system-ui,sans-serif;padding:20px}
-main{max-width:520px;margin:auto}h1{font-size:26px;margin:0 0 4px}p.s{color:#98a2b3;margin:0 0 18px}
-label{display:block;margin:14px 0 4px}small{color:#98a2b3}.en{display:block;color:#98a2b3;font-size:14px;font-weight:400;margin-top:1px}button .en{color:#dfe4ff}
-input{width:100%;box-sizing:border-box;font:inherit;padding:12px;border-radius:12px;border:1px solid #2a3140;background:#151922;color:#f3f5fa;direction:ltr;text-align:left}
-fieldset{border:1px solid #2a3140;border-radius:14px;margin:18px 0;padding:6px 14px 14px}legend{color:#7c6cff;padding:0 6px}
-button{width:100%;margin-top:18px;font:inherit;font-weight:600;padding:14px;border:0;border-radius:14px;background:#7c6cff;color:#fff}
-.e{background:#3a1d22;border-radius:12px;padding:10px 14px;margin:12px 0}
+/* UrTV docs/design/THEME.md §6: the family's soft dark (this page has no switch, so it is always the soft dark) */
+:root{--bg:#1e2126;--card:rgba(42,46,53,.86);--line:rgba(255,255,255,.16);--text:#eef0f2;--dim:#c4c9d0;--warn:#ffc2b3;--focus:#eef0f2;--on-focus:#1e2126;--radius:16px;--ring:3px}
+body{margin:0;background:var(--bg);color:var(--text);font:18px/1.6 system-ui,sans-serif;padding:20px}
+main{max-width:520px;margin:auto}h1{font-size:26px;margin:0 0 4px}p.s{color:var(--dim);margin:0 0 18px}
+label{display:block;margin:14px 0 4px}small{color:var(--dim)}.en{display:block;color:var(--dim);font-size:14px;font-weight:400;margin-top:1px}button .en{color:var(--on-focus)}
+input{width:100%;box-sizing:border-box;font:inherit;padding:12px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--text);direction:ltr;text-align:left}
+fieldset{border:1px solid var(--line);border-radius:var(--radius);margin:18px 0;padding:6px 14px 14px;background:var(--card)}legend{color:var(--text);padding:0 6px}
+button{width:100%;margin-top:18px;font:inherit;font-weight:600;padding:14px;border:0;border-radius:14px;background:var(--focus);color:var(--on-focus)}
+:focus-visible{outline:var(--ring) solid var(--focus);outline-offset:2px}
+.e{background:var(--card);border:1px solid var(--line);color:var(--warn);border-radius:14px;padding:10px 14px;margin:12px 0}
 </style></head><body><main>$body</main></body></html>"""
 
     /** Arabic first, English underneath in a smaller, dimmer line (hierarchy instead of a separator character). */

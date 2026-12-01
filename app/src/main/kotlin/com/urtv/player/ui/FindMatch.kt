@@ -98,9 +98,10 @@ fun FindMatchRoot(app: UrtvApp, req: MatchFinder.Request, onPlayed: () -> Unit, 
                 Column(Modifier.fillMaxSize().padding(80.dp), Arrangement.Center, Alignment.CenterHorizontally) {
                     Text(stringResource(R.string.fm_none), style = T.title, textAlign = TextAlign.Center)
                     Row(Modifier.padding(top = 40.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        // the channel search opens with the first channel name the caller listed (most likely to match), else the home team
+                        // the channel search opens with the first channel name the caller listed; with none, the whole channel list
+                        // (a club's name matches no channel: channels are named after the broadcaster, a user's report, 23 Nov)
                         val ar = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "ar"
-                        val seed = req.channels.firstOrNull() ?: (if (ar) req.homeAr.ifBlank { req.homeEn } else req.homeEn.ifBlank { req.homeAr })
+                        val seed = req.channels.firstOrNull().orEmpty()
                         val h = if (ar) req.homeAr.ifBlank { req.homeEn } else req.homeEn.ifBlank { req.homeAr }
                         val a = if (ar) req.awayAr.ifBlank { req.awayEn } else req.awayEn.ifBlank { req.awayAr }
                         TvButton(stringResource(R.string.fm_search), { onSearch(seed, listOf(h, a).filter { it.isNotBlank() }.joinToString(" – ")) }, primary = true, focusRequester = first)

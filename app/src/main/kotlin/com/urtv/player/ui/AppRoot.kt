@@ -22,8 +22,6 @@ import com.urtv.player.UrtvApp
 import com.urtv.player.core.Channel
 import com.urtv.player.data.WatchItem
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
 
 private enum class Screen { Home, Player, Add, Groups, HomeRows, Backup, Movie, Series, Vod, Server }
 
@@ -66,16 +64,10 @@ private fun AppContent(app: UrtvApp, onLanguageChanged: () -> Unit) {
     val def = playlists.firstOrNull { it.id == cat.playlistId }
     // Home server only: nothing of IPTV is loaded or reachable.
     LaunchedEffect(homeOnly) { if (homeOnly && screen != Screen.Server) screen = Screen.Server }
-    // movies and series: at start only the cached lists are read; the provider is asked when Movies or Series is opened
-    LaunchedEffect(cat.playlistId, def?.isXtream) { if (!homeOnly) app.vod.open(def, fetch = false) }
-    LaunchedEffect(tab, cat.playlistId) { if (!homeOnly && (tab == Tab.Movies || tab == Tab.Series)) app.vod.open(def) }
-    val vodNow by app.vod.state.collectAsState()
-    val hasVod = def?.isXtream == true || vodNow.any
-    if ((tab == Tab.Movies || tab == Tab.Series) && !hasVod && vodNow.playlistId == cat.playlistId && playlists.isNotEmpty() && cat.playlistId != null) tab = Tab.Home
+    LaunchedEffect(cat.playlistId, def?.isXtream) { if (!homeOnly) app.vod.open(def) }
+    if ((tab == Tab.Movies || tab == Tab.Series) && def?.isXtream != true && playlists.isNotEmpty() && cat.playlistId != null) tab = Tab.Home
 
     // Open the active playlist once per process; optionally resume the last channel ("last" start screen or the resume setting).
-    LaunchedEffect(Unit) { if (!Perf.inTests) while (true) { kotlinx.coroutines.delay(30_000); val rt = Runtime.getRuntime(); run { val r0 = Runtime.getRuntime(); com.urtv.player.data.Metrics.memory(((r0.totalMemory() - r0.freeMemory()) / 1048576).toInt(), (r0.maxMemory() / 1048576).toInt(), (android.os.Debug.getPss() / 1024).toInt()); com.urtv.player.data.Metrics.save(app.applicationContext) }; Perf.line("memory: pss ${android.os.Debug.getPss() / 1024} MB, java heap ${(rt.totalMemory() - rt.freeMemory()) / 1048576} of ${rt.maxMemory() / 1048576} MB, channels ${cat.channels.size}") } }
-    LaunchedEffect(Unit) { if (!Perf.inTests) android.view.Choreographer.getInstance().postFrameCallback { Perf.log("cold_start_first_frame", android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime(), "process start to the first drawn frame") } }
     LaunchedEffect(Unit) { if (cat.playlistId == null && !app.servers.homeOnly.value) app.catalog.open(store.activeId.value ?: store.playlists.value.firstOrNull()?.id) }
     LaunchedEffect(cat.channels, cat.playlistId) {
         if (!app.resumeHandled && cat.channels.isNotEmpty() && !homeOnly && screen == Screen.Home) {
@@ -96,7 +88,7 @@ private fun AppContent(app: UrtvApp, onLanguageChanged: () -> Unit) {
             val eps = app.vod.episodes(d, w.seriesId)
             val i = eps.indexOfFirst { vodKey(d.id, it.id) == w.key }
             if (i >= 0) {
-                val s = withContext(Dispatchers.IO) { app.vod.series(d.id, w.seriesId) }
+                val s = app.vod.state.value.series.firstOrNull { it.id == w.seriesId }
                 playVod(eps.drop(i).map { VodPlay(w.title, it.url, vodKey(d.id, it.id), d.id, "episode", it.image ?: s?.poster, w.seriesId, it.season, it.number, it.title) }, 0, w.posMs, Screen.Home)
             } else playVod(listOf(single), 0, w.posMs, Screen.Home)
         } else playVod(listOf(single), 0, w.posMs, Screen.Home)

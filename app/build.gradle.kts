@@ -17,7 +17,6 @@ android {
         // SHA-256 of OUR release signing certificate, passed in by CI (never stored in the repository). The app compares it
         // with the certificate it is actually installed with; empty on local and fork builds, which therefore count as unofficial.
         buildConfigField("String", "OFFICIAL_CERT_SHA256", "\"${System.getenv("PLAYER_CERT_SHA256") ?: ""}\"")
-        buildConfigField("String", "TMDB_KEY", "\"${System.getenv("TMDB_API_KEY") ?: ""}\"")     // free key from the TMDB_API_KEY secret; empty = the TMDB features stay off
         // Only the two shipped languages (drops library string tables).
         resourceConfigurations += listOf("ar", "en")
     }
@@ -53,7 +52,7 @@ android {
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     buildFeatures { compose = true; buildConfig = true }
     packaging { resources.excludes += listOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/*.version", "DebugProbesKt.bin", "kotlin-tooling-metadata.json", "/kotlin/**", "/META-INF/com/android/build/gradle/app-metadata.properties") }
-    testOptions { unitTests { isReturnDefaultValues = true; isIncludeAndroidResources = true; all { it.maxHeapSize = (findProperty("testHeap") as String?) ?: "2g"; it.setForkEvery(1); it.maxParallelForks = 2 } } }     // every test class in its own JVM: static state (the phone server, Compose test clocks) leaked between classes and made the UI tests depend on the order Gradle ran them in
+    testOptions { unitTests { isReturnDefaultValues = true; isIncludeAndroidResources = true } }
 }
 
 dependencies {
@@ -86,7 +85,6 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("androidx.test:core:1.6.1")
-    testImplementation("androidx.test.espresso:espresso-core:3.6.1")     // IdlingPolicies: a short idle wait for closing a screen in tests
 }
 
 // Optional: point Robolectric at a pre-downloaded android-all jar directory (offline CI/sandboxes).

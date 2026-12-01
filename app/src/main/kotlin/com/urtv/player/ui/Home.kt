@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -62,7 +61,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.SubcomposeAsyncImage
 import com.urtv.player.R
-import com.urtv.player.data.VodRow
 import com.urtv.player.UrtvApp
 import com.urtv.player.core.Channel
 import com.urtv.player.core.Programme
@@ -71,19 +69,12 @@ import com.urtv.player.data.CatalogState
 import com.urtv.player.data.LoadError
 import com.urtv.player.data.WatchItem
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.produceState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-/** One unique key per list entry even when a playlist repeats a stream URL (a LazyList crashes on a repeated key): the first keeps the URL, later copies get a suffix. */
-fun uniqueKeys(urls: List<String>): List<String> {
-    val seen = HashMap<String, Int>(urls.size * 2)
-    return urls.map { u -> val n = (seen[u] ?: 0) + 1; seen[u] = n; if (n == 1) u else "$u#$n" }
-}
 
 enum class Tab { Home, Live, Movies, Series, Guide, Settings }
 
@@ -96,10 +87,7 @@ val LocalContentEntry = androidx.compose.runtime.staticCompositionLocalOf<androi
 private val keyMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
 /** Favourite/recent key: playlist id + a hash of the stream URL, so credentials in URLs never land in preferences. */
 fun chKey(pid: String, c: Channel): String = keyMemo.getOrPut(c.url) {
-    val d = java.security.MessageDigest.getInstance("SHA-256").digest(c.url.toByteArray())
-    val hex = "0123456789abcdef"; val sb = StringBuilder(24)     // the first 12 bytes as lower-case hex (a format() call per byte was most of the cost on 50 000 channels)
-    for (i in 0 until 12) { val b = d[i].toInt() and 0xff; sb.append(hex[b ushr 4]).append(hex[b and 15]) }
-    sb.toString()
+    java.security.MessageDigest.getInstance("SHA-256").digest(c.url.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
 }.let { "$pid|$it" }
 fun groupKey(pid: String, g: String) = "$pid|$g"
 fun fmtTime(ms: Long): String = SimpleDateFormat("HH:mm", Locale.US).format(Date(ms))
@@ -133,7 +121,6 @@ fun HomeScreen(
     LaunchedEffect(Unit) { if (restoreKey == null && playlists.isNotEmpty()) runCatching { tabFocus.requestFocus() } }
 
     LaunchedEffect(tab) { Backdrop.url = null }
-    LaunchedEffect(tab) { Perf.afterTwoFrames("tab_open_${tab.name}", "to the second frame after the switch") }
     LaunchedEffect(tab) { Bisect.refresh() }
     Box(Modifier.fillMaxSize().background(if (Bisect.on("nobackdrop")) androidx.compose.ui.graphics.SolidColor(C.bg) else C.bgBrush)) {
     if (!Bisect.on("nobackdrop")) PosterBackdrop()
@@ -145,9 +132,8 @@ fun HomeScreen(
                 if (app.integrity == com.urtv.player.data.Integrity.Status.Debug) { Spacer(Modifier.width(10.dp)); Chip(stringResource(R.string.debug_label)) }
             }
             Spacer(Modifier.weight(1f))
-            Row(Modifier.focusProperties { enter = { tabFocus } }.focusGroup().clip(RoundedCornerShape(50)).background(C.glass).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {     // UP from any page lands on the CURRENT tab, whichever pill was used last
-                val vodHere by app.vod.state.collectAsState()
-                for (t in Tab.entries.filter { (it != Tab.Movies && it != Tab.Series) || active?.isXtream == true || vodHere.any }) {
+            Row(Modifier.clip(RoundedCornerShape(50)).background(C.glass).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (t in Tab.entries.filter { (it != Tab.Movies && it != Tab.Series) || active?.isXtream == true }) {
                     val label = stringResource(when (t) { Tab.Home -> R.string.tab_home; Tab.Live -> R.string.tab_live; Tab.Movies -> R.string.tab_movies; Tab.Series -> R.string.tab_series; Tab.Guide -> R.string.tab_guide; Tab.Settings -> R.string.tab_settings })
                     Tv({ onTab(t) }, Modifier.height(48.dp).focusProperties {
                         down = if (t == Tab.Live) (contentEntry.value ?: FocusRequester.Default) else FocusRequester.Default
@@ -210,30 +196,9 @@ private fun HomeRows(
     val favs by store.favs.collectAsState()
     val recents by store.recents.collectAsState()
     val vod by app.vod.state.collectAsState()
-    val views by store.views.collectAsState()
     val epg by app.catalog.epg.collectAsState()
-    val idx = cat.index.takeIf { it.channels === cat.channels } ?: remember(cat.channels) { com.urtv.player.data.ChannelIndex(cat.channels, pid) }
-    val byKeyL = remember(idx) { lazy { HashMap<String, Channel>(cat.channels.size * 2).also { m -> cat.channels.forEachIndexed { i, c -> m[idx.keys[i]] = c } } } }
+    val byKey = remember(cat.channels) { cat.channels.associateBy { chKey(pid, it) } }
     val first = remember { FocusRequester() }
-    // «recently added», «most watched» (this TV's own counts) and «trending» (TMDB's week, shown only for what the provider really has); ids carry m: / s: for film or series
-    // «recently added», «most watched» (this TV's own counts) and «trending» (TMDB's week, shown only for what the provider really has); ids carry m: / s: for film or series.
-    // They are read from the disk index off the main thread, a few rows each: the lists themselves are never in memory.
-    fun poster(r: VodRow, mixed: Boolean) = Poster((if (mixed) (if (r.kind == VodRow.SERIES) "s:" else "m:") else "") + r.id, r.name, r.poster, r.cat, r.rating, r.added, r.fresh())
-    val trendingHits by produceState(emptyList<com.urtv.player.core.Tmdb.Hit>(), app.tmdb.enabled) { value = app.tmdb.trending() }
-    val vodRows by produceState(VodRows(), vod.rev, vod.playlistId, views, trendingHits) {
-        val p = vod.playlistId ?: return@produceState
-        value = withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val vk = views.entries.sortedByDescending { it.value }.map { it.key }
-            val viewed = ArrayList<Poster>()
-            for (k in vk) { if (viewed.size >= 24) break; val parts = k.split('|', limit = 3); if (parts.size == 3 && parts[0] == "vod" && parts[1] == p) (app.vod.db.get(p, VodRow.MOVIE, parts[2]) ?: app.vod.db.get(p, VodRow.SERIES, parts[2]))?.let { viewed += poster(it, true) } }
-            val titles = trendingHits.map { com.urtv.player.core.Tmdb.normalize(it.title) }
-            val byTitle = app.vod.db.byTitles(p, titles).associateBy { it.kind.toString() + com.urtv.player.core.Tmdb.normalize(it.name) }
-            val trend = titles.mapNotNull { t -> (byTitle["0$t"] ?: byTitle["1$t"])?.let { poster(it, true) } }.distinctBy { it.id }.take(24)
-            VodRows(app.vod.db.newest(p, 24).map { poster(it, true) }, viewed, trend, app.vod.db.first(p, VodRow.MOVIE, 24).map { poster(it, false) }, app.vod.db.first(p, VodRow.SERIES, 24).map { poster(it, false) })
-        }
-    }
-    val added = vodRows.added; val viewed = vodRows.viewed; val trending = vodRows.trending
-    val openMixed = { id: String -> if (id.startsWith("s:")) onOpenSeries(id.drop(2)) else onOpenMovie(id.drop(2)) }
     var firstTaken = false
 
     @Composable
@@ -241,9 +206,8 @@ private fun HomeRows(
         if (list.isEmpty()) return
         val fr = if (!firstTaken) { firstTaken = true; first } else null
         RowTitle(stringResource(titleRes))
-        val keys = remember(list) { uniqueKeys(list.map { it.url }) }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
-            itemsIndexed(list, key = { i, _ -> keys[i] }) { i, c ->
+            itemsIndexed(list, key = { _, c -> c.url }) { i, c ->
                 val (now, _) = epg.nowNext(c.epgId, nowMs)
                 Tv({ onPlay(list, c) }, Modifier.width(300.dp).height(88.dp), Rd(14), restColor = C.surface, focusRequester = if (i == 0) fr else null) {
                     Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -273,11 +237,8 @@ private fun HomeRows(
             id == "continue" -> watching.any { it.pid == pid }
             id == "favs" -> favs.any { it.startsWith("$pid|") }
             id == "recent" -> recents.any { it.startsWith("$pid|") }
-            id == "added" -> added.isNotEmpty()
-            id == "viewed" -> viewed.isNotEmpty()
-            id == "trending" -> trending.isNotEmpty()
-            id == "movies" -> vod.movieCount > 0
-            id == "series" -> vod.seriesCount > 0
+            id == "movies" -> vod.movies.isNotEmpty()
+            id == "series" -> vod.series.isNotEmpty()
             else -> true
         }
     }
@@ -295,14 +256,7 @@ private fun HomeRows(
         }
         return
     }
-    // the big banner: the first title of «trending» (else «recently added»), when one of those rows is on
-    val heroPick = if ("trending" in rows || "added" in rows) (if ("trending" in rows) trending.firstOrNull() else null) ?: (if ("added" in rows) added.firstOrNull() else null) else null
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp)) {
-        if (heroPick != null) item(key = "hero") {
-            val fr = if (!firstTaken) { firstTaken = true; first } else null
-            HeroBanner(app, vod.playlistId.orEmpty(), heroPick, fr, openMixed)
-            Spacer(Modifier.height(22.dp))
-        }
         for (id in shown) item(key = id) {
             Column(Modifier.padding(bottom = 22.dp)) {
                 when {
@@ -315,22 +269,18 @@ private fun HomeRows(
                         }
                         Text(stringResource(R.string.cont_hint), style = T.tiny, modifier = Modifier.padding(horizontal = 4.dp))
                     }
-                    id == "favs" -> channelRow(R.string.tab_favs, remember(idx, favs) { idx.favourites(favs) })
-                    id == "recent" -> channelRow(R.string.recent_channels, recents.mapNotNull { byKeyL.value[it] }.take(20))
-                    id == "added" -> posterRow(R.string.row_added, added, openMixed)
-                    id == "viewed" -> posterRow(R.string.row_viewed, viewed, openMixed)
-                    id == "trending" -> posterRow(R.string.row_trending, trending, openMixed)
-                    id == "movies" -> posterRow(R.string.tab_movies, vodRows.movies, onOpenMovie)
-                    id == "series" -> posterRow(R.string.tab_series, vodRows.series, onOpenSeries)
+                    id == "favs" -> channelRow(R.string.tab_favs, cat.channels.filter { chKey(pid, it) in favs })
+                    id == "recent" -> channelRow(R.string.recent_channels, recents.mapNotNull { byKey[it] }.take(20))
+                    id == "movies" -> posterRow(R.string.tab_movies, vod.movies.take(24).map { Poster(it.id, it.name, it.poster, it.category, it.rating) }, onOpenMovie)
+                    id == "series" -> posterRow(R.string.tab_series, vod.series.take(24).map { Poster(it.id, it.name, it.poster, it.category, it.rating) }, onOpenSeries)
                     id.startsWith("group:") -> {
                         val g = id.removePrefix("group:")
-                        val gl = remember(idx, g) { idx.head(g, 24) }
+                        val gl = cat.channels.filter { g in Browse.groupsOf(it) }.take(24)
                         if (gl.isNotEmpty()) {
                             val fr = if (!firstTaken) { firstTaken = true; first } else null
                             Text(if (g == Browse.OTHER) stringResource(R.string.group_other) else g, style = T.title.copy(fontSize = 26.sp), modifier = Modifier.padding(bottom = 8.dp, start = 4.dp))
-                            val keys = remember(gl) { uniqueKeys(gl.map { it.url }) }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
-                                itemsIndexed(gl, key = { i, _ -> keys[i] }) { i, c ->
+                                itemsIndexed(gl, key = { _, c -> c.url }) { i, c ->
                                     val (now, _) = epg.nowNext(c.epgId, nowMs)
                                     Tv({ onPlay(gl, c) }, Modifier.width(300.dp).height(88.dp), Rd(14), restColor = C.surface, focusRequester = if (i == 0) fr else null) {
                                         Row(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -386,8 +336,7 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
     val recents by store.recents.collectAsState()
     val lists by store.customLists.collectAsState()
     val epg by app.catalog.epg.collectAsState()
-    val index = cat.index.takeIf { it.channels === cat.channels } ?: remember(cat.channels) { com.urtv.player.data.ChannelIndex(cat.channels, pid) }     // normally built when the list was loaded, off the main thread
-    val allGroups = index.groups
+    val allGroups = remember(cat.channels) { Browse.groups(cat.channels) }
     val groups = remember(allGroups, order, hidden) { Browse.arrange(allGroups, order[pid].orEmpty(), hidden.filter { it.startsWith("$pid|") }.map { it.substringAfter('|') }.toSet()) }
     var group by remember(pid) { mutableStateOf(Browse.ALL) }
     var query by remember(pid) { mutableStateOf("") }
@@ -399,28 +348,20 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
     val gKey = groupKey(pid, group)
     val isLocked = group != Browse.ALL && gKey in locked && gKey !in app.unlocked
     val hiddenCh by store.hiddenChannels.collectAsState()
-    val nothingHidden = groups.size == allGroups.size && hiddenCh.isEmpty()
-    val visibleChannels = remember(cat.channels, groups, hiddenCh) { if (nothingHidden) cat.channels else { val g = groups.toSet(); cat.channels.filterIndexed { i, c -> Browse.groupsOf(c).any { it in g } && (hiddenCh.isEmpty() || index.keys[i] !in hiddenCh) } } }     // nothing hidden (the usual case): no work at all; keys are only computed for hidden channels
-    val numbers = index.numbers
-    val byKeyL = remember(cat.channels) { lazy { HashMap<String, Channel>(cat.channels.size * 2).also { m -> cat.channels.forEachIndexed { i, c -> m[index.keys[i]] = c } } } }     // only the «recent» group needs it
-    val searched = remember(pid) { mutableStateOf<List<Channel>?>(null) }
-    // typing: filter 50k names off the main thread, a short debounce, the list shows the previous result meanwhile
-    LaunchedEffect(visibleChannels, query) {
-        if (query.isBlank()) { searched.value = null; return@LaunchedEffect }
-        delay(140)
-        searched.value = withContext(kotlinx.coroutines.Dispatchers.Default) { val t0 = System.nanoTime(); val hits = index.search(query); val r = if (nothingHidden) hits else { val vis = visibleChannels.toHashSet(); hits.filter { it in vis } }; Perf.log("search", (System.nanoTime() - t0) / 1_000_000, "${index.channels.size} names, ${r.size} hits"); r }
-    }
-    val list = remember(cat.channels, visibleChannels, group, query, favs, recents, searched.value) { Perf.time("list_build", "${cat.channels.size} channels") {
+    val visibleChannels = remember(cat.channels, groups, hiddenCh) { val g = groups.toSet(); cat.channels.filter { c -> Browse.groupsOf(c).any { it in g } && chKey(pid, c) !in hiddenCh } }
+    val numbers = remember(cat.channels) { HashMap<String, Int>(cat.channels.size * 2).also { m -> cat.channels.forEachIndexed { i, c -> m[c.url] = c.number ?: (i + 1) } } }
+    val byKey = remember(cat.channels) { cat.channels.associateBy { chKey(pid, it) } }
+    val list = remember(cat.channels, visibleChannels, group, query, favs, recents) {
         when {
-            query.isNotBlank() -> searched.value ?: visibleChannels
+            query.isNotBlank() -> Browse.filter(visibleChannels, Browse.ALL, query)
             group == Browse.ALL -> visibleChannels
-            group == Browse.FAV -> if (favs.isEmpty()) emptyList() else cat.channels.filterIndexed { i, _ -> index.keys[i] in favs }
-            group == Browse.RECENT -> recents.mapNotNull { byKeyL.value[it] }
-            group.startsWith(Browse.LIST) -> (lists["$pid|${group.removePrefix(Browse.LIST)}"] ?: emptySet()).let { ks -> if (ks.isEmpty()) emptyList() else cat.channels.filterIndexed { i, _ -> index.keys[i] in ks } }
-            else -> if (nothingHidden) (index.byGroup[group] ?: emptyList()) else Browse.filter(visibleChannels, group, "")
+            group == Browse.FAV -> cat.channels.filter { chKey(pid, it) in favs }
+            group == Browse.RECENT -> recents.mapNotNull { byKey[it] }
+            group.startsWith(Browse.LIST) -> (lists["$pid|${group.removePrefix(Browse.LIST)}"] ?: emptySet()).let { ks -> cat.channels.filter { chKey(pid, it) in ks } }
+            else -> Browse.filter(visibleChannels, group, "")
         }
-    } }
-    val counts = remember(index) { index.byGroup.mapValues { it.value.size } }
+    }
+    val counts = remember(cat.channels) { HashMap<String, Int>().also { m -> for (c in cat.channels) for (g in Browse.groupsOf(c)) m[g] = (m[g] ?: 0) + 1 } }
     val arabicUi = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language == "ar"
 
     // focus bookkeeping: remember the focused row; put focus on the nearest row when it disappears or after the player
@@ -495,14 +436,12 @@ private fun LiveTab(app: UrtvApp, cat: CatalogState, nowMs: Long, onPlay: (List<
                         if (false) { }
                         else if (cat.error != null && cat.channels.isEmpty()) {
                             Text(stringResource(when (cat.error) { LoadError.Network -> R.string.err_network; LoadError.Format -> R.string.err_format; else -> R.string.err_empty }), style = T.title)
-                            if (cat.error == LoadError.Network) FailureText(cat.errorReason, Modifier.padding(top = 8.dp))
                             Spacer(Modifier.height(20.dp)); TvButton(stringResource(R.string.retry), { app.catalog.refreshActive() }, primary = true)
                         } else Text(stringResource(when { query.isNotBlank() -> R.string.no_results; group == Browse.FAV -> R.string.empty_favs; group == Browse.RECENT -> R.string.empty_recents; else -> R.string.empty_group }), style = T.body.copy(color = C.muted), modifier = Modifier.width(520.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                     else -> androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides (if (Bisect.on("springscroll")) SpringBringIntoView else InstantBringIntoView)) {
-                      val rowKeys = remember(list) { uniqueKeys(list.map { it.url }) }
                       LazyColumn(Modifier.fillMaxSize(), listState, contentPadding = PaddingValues(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        itemsIndexed(list, key = { i, _ -> rowKeys[i] }) { i, ch ->
+                        itemsIndexed(list, key = { _, c -> c.url }) { i, ch ->
                             val k = chKey(pid, ch)
                             ChannelRow(ch, numbers[ch.url] ?: (i + 1), epg.nowNext(ch.epgId, nowMs).first, nowMs, k in favs,
                                 onClick = { onPlay(list, ch) }, onLong = { menuFor = ch },
@@ -693,10 +632,6 @@ private fun PreviewPane(app: UrtvApp, focusedState: State<Channel?>, first: Chan
                 Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(C.accent)); Spacer(Modifier.width(8.dp)); Text(stringResource(R.string.live), style = T.tiny.copy(color = Color.White, fontSize = 15.sp)) }
             }
             if (!enabled || shownUrl != ch?.url) Box(Modifier.align(Alignment.Center)) { if (ch != null) Logo(ch, 132) }
-            val noPic by ctrl.videoBlock.collectAsState()
-            // the logo alone must never look like a broken preview: say why it is a logo
-            if (!enabled) Text(stringResource(R.string.preview_off_hint), style = T.tiny.copy(color = Color.White), textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp).background(Color(0x99000000), Rd(8)).padding(horizontal = 10.dp, vertical = 4.dp))
-            else if (noPic.isNotEmpty() && shownUrl == ch?.url) Text(stringResource(R.string.preview_no_picture, noPic), style = T.tiny.copy(color = Color.White), textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp).background(Color(0x99000000), Rd(8)).padding(horizontal = 10.dp, vertical = 4.dp))
             if (enabled && ch != null && shownUrl == ch.url && pst == com.urtv.player.player.PlayStatus.Failed) Text(stringResource(R.string.preview_dead), style = T.bodyBold.copy(color = Color.White), textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000), Rd(10)).padding(horizontal = 16.dp, vertical = 8.dp))
         }
         if (ch != null) {
@@ -742,7 +677,7 @@ fun ChannelMenu(app: UrtvApp, pid: String, ch: Channel, number: Int, now: Progra
     val fr = remember { FocusRequester() }
     LaunchedEffect(info) { runCatching { fr.requestFocus() } }
     Box(Modifier.fillMaxSize().background(C.scrim), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(620.dp).background(C.surface, Rd(22)).padding(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.width(com.urtv.player.data.Theme.BOX_W_DP.dp).background(C.surface, Rd(com.urtv.player.data.Theme.RADIUS_BOX_DP)).padding(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(ch.name, style = T.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!info) {
                 TvButton(stringResource(if (key in favs) R.string.menu_unfav else R.string.menu_fav), { store.toggleFav(key); onClose() }, primary = false, focusRequester = fr, modifier = Modifier.fillMaxWidth())
@@ -772,41 +707,9 @@ fun Logo(ch: Channel, size: Int) {
 }
 
 /** Poster/still with a stable tinted placeholder underneath (no flash while loading, nothing broken when it fails). */
-/** The few rows of the home taken from the disk index. */
-private data class VodRows(val added: List<Poster> = emptyList(), val viewed: List<Poster> = emptyList(), val trending: List<Poster> = emptyList(), val movies: List<Poster> = emptyList(), val series: List<Poster> = emptyList())
-
-/** Big banner on top of the home: title, year / age / rating chips, two lines of story, «watch now» and «add to favourites». Provider data only when there is no TMDB key. */
-@Composable
-private fun HeroBanner(app: UrtvApp, pid: String, p: Poster, focus: FocusRequester?, onOpen: (String) -> Unit) {
-    val series = p.id.startsWith("s:"); val id = p.id.drop(2)
-    val tm by produceState<com.urtv.player.core.Tmdb.Info?>(null, p.title) { value = app.tmdb.info(p.title, null, series) }
-    val provPlot by produceState("", p.id) {
-        value = if (series) withContext(kotlinx.coroutines.Dispatchers.IO) { app.vod.series(pid, id)?.plot.orEmpty() }
-        else app.store.playlists.value.firstOrNull { it.id == pid }?.let { runCatching { app.vod.movieInfo(it, id).plot }.getOrDefault("") }.orEmpty()
-    }
-    val plot = listOf(provPlot, tm?.overview.orEmpty()).maxByOrNull { it.length }.orEmpty()
-    val favs by app.store.favs.collectAsState(); val fkey = vodKey(pid, id); val fav = fkey in favs
-    val ltr = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr
-    val chips = listOfNotNull(tm?.year?.takeIf { it.isNotBlank() }, tm?.age?.takeIf { it.isNotBlank() }, p.meta?.takeIf { it.isNotBlank() && it != "0" }?.let { "★ $it" } ?: tm?.rating?.takeIf { it > 0 }?.let { "TMDB ★ %.1f".format(java.util.Locale.US, it) }, p.category.takeIf { it.isNotBlank() })
-    Box(Modifier.fillMaxWidth().height(340.dp).clip(Rd(22)).background(C.surface)) {
-        PosterArt(com.urtv.player.core.Tmdb.backdrop(tm?.backdrop) ?: p.image, p.title)
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(if (ltr) listOf(Color(0xF00E0F11), Color.Transparent) else listOf(Color.Transparent, Color(0xF00E0F11)))))
-        Column(Modifier.align(Alignment.CenterStart).padding(horizontal = 44.dp).width(780.dp)) {
-            Text(p.title, style = T.display.copy(fontSize = 44.sp, lineHeight = 54.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (chips.isNotEmpty()) Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { chips.forEach { Chip(it) } }
-            if (plot.isNotBlank()) Text(plot, style = T.body.copy(color = C.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                TvButton(stringResource(R.string.hero_watch), { onOpen(p.id) }, primary = true, focusRequester = focus)
-                TvButton(stringResource(if (fav) R.string.menu_unfav else R.string.menu_fav), { app.store.toggleFav(fkey) })
-            }
-        }
-    }
-}
-
 @Composable
 fun PosterArt(image: String?, title: String) {
     val h = (title.fold(0) { a, c -> (a * 31 + c.code) and 0xFFFF } % 360).toFloat()
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color.hsv(h, 0.30f, 0.30f), Color.hsv((h + 40) % 360, 0.40f, 0.17f)))))
-    if (!image.isNullOrBlank()) coil3.compose.AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)      // no sub-composition per card (a poster row has dozens); the tinted plate underneath is the placeholder and the fallback
+    if (!image.isNullOrBlank()) SubcomposeAsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, loading = {}, error = {})
 }

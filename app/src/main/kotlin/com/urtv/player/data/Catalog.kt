@@ -5,7 +5,6 @@ import com.urtv.player.core.Channel
 import com.urtv.player.core.M3uParser
 import com.urtv.player.core.XmltvParser
 import com.urtv.player.core.XtreamAccount
-import com.urtv.player.core.XtreamLink
 import com.urtv.player.core.XtreamParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +18,8 @@ import java.io.File
 data class CatalogState(
     val playlistId: String? = null,
     val channels: List<Channel> = emptyList(),
-    /** Groups, per-group lists, numbers and search names of [channels], built off the main thread. */
-    val index: ChannelIndex = ChannelIndex.EMPTY,
     val loading: Boolean = false,
     val error: LoadError? = null,
-    /** Why the last load failed (login rejected, server fault, no network…): the screen says it in words. */
-    val errorReason: com.urtv.player.core.FailureReason.Reason = com.urtv.player.core.FailureReason.Reason.None,
     val epgLoading: Boolean = false,
     /** True once the first answer is in (cache read or network try finished). Until then the UI shows skeleton rows, never an empty-state flash. */
     val settled: Boolean = false,
@@ -37,7 +32,6 @@ data class CatalogState(
 data class LoadTimings(val fetchParseMs: Long = 0, val cacheWriteMs: Long = 0, val channels: Int = 0)
 
 class Catalog(ctx: Context, private val store: Store, private val scope: CoroutineScope) {
-    private val ctxApp = ctx.applicationContext
     @Volatile var timings = LoadTimings(); private set
     private val dir = File(ctx.filesDir, "cache").apply { mkdirs() }
     private val _state = MutableStateFlow(CatalogState())
@@ -51,48 +45,36 @@ class Catalog(ctx: Context, private val store: Store, private val scope: Corouti
         val def = store.playlists.value.firstOrNull { it.id == id }
         if (def == null) { _state.value = CatalogState(settled = true); _epg.value = EpgIndex.EMPTY; return }
         val sameList = _state.value.playlistId == id
-        _state.value = CatalogState(playlistId = id, channels = if (sameList) _state.value.channels else emptyList(), index = if (sameList) _state.value.index else ChannelIndex.EMPTY, loading = true)
+        _state.value = CatalogState(playlistId = id, channels = if (sameList) _state.value.channels else emptyList(), loading = true)
         job = scope.launch {
             val cacheFile = chFile(def.id)
             val cached = withContext(Dispatchers.IO) { readCache(cacheFile) }
-            if (cached.isNotEmpty()) _state.value = _state.value.copy(channels = cached, index = withContext(Dispatchers.Default) { ChannelIndex(cached, def.id) }, loading = false, settled = true)
+            if (cached.isNotEmpty()) _state.value = _state.value.copy(channels = cached, loading = false, settled = true)
             val maxAgeMs = store.refreshHours.value * 3_600_000L
             val stale = !cacheFile.exists() || cached.isEmpty() || (maxAgeMs > 0 && System.currentTimeMillis() - cacheFile.lastModified() > maxAgeMs)
             var epgUrls = emptyList<String>()
             if (force || stale) {
-                _state.value = _state.value.copy(loading = true, error = null, errorReason = com.urtv.player.core.FailureReason.Reason.None)
+                _state.value = _state.value.copy(loading = true, error = null)
                 val t0 = System.currentTimeMillis()
                 val r = withContext(Dispatchers.IO) { runCatching { fetch(def) } }
                 r.onSuccess { (list, urls) ->
                     epgUrls = urls
-                    detected?.let { acc -> convertDetected(def, acc, list, cached); detected = null }
-                    vodSplit?.let { sp -> vodSplit = null; withContext(Dispatchers.IO) { onVod?.invoke(def, sp) } }
                     if (list.isEmpty()) _state.value = _state.value.copy(loading = false, settled = true, error = if (cached.isEmpty()) LoadError.Empty else null)
                     else {
                         // the list is on screen first; the (encrypted) cache is written afterwards, off the critical path
-                        _state.value = _state.value.copy(channels = list, index = withContext(Dispatchers.Default) { ChannelIndex(list, def.id) }, loading = false, settled = true, error = null, progress = 0)
+                        _state.value = _state.value.copy(channels = list, loading = false, settled = true, error = null, progress = 0)
                         val t1 = System.currentTimeMillis()
                         withContext(Dispatchers.IO) { writeCache(cacheFile, list) }
                         timings = LoadTimings(t1 - t0, System.currentTimeMillis() - t1, list.size)
-                        Metrics.playlist(t1 - t0, list.size)
                     }
                 }.onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
                     Diag.record(it)
-                    _state.value = _state.value.copy(loading = false, settled = true, error = if (cached.isEmpty()) LoadError.Network else null, errorReason = com.urtv.player.core.FailureReason.ofError(it, com.urtv.player.player.NetInfo.online(ctxApp)))
+                    _state.value = _state.value.copy(loading = false, settled = true, error = if (cached.isEmpty()) LoadError.Network else null)
                 }
             } else _state.value = _state.value.copy(loading = false, settled = true)
-            if (android.os.Build.FINGERPRINT != "robolectric") kotlinx.coroutines.delay(3_000)       // the guide waits until the screen has settled: it is the heaviest background job
             loadEpg(def, force || stale, epgUrls)
         }
-    }
-
-    /** Keeps favourites, recents, hidden channels and own lists: old M3U stream URLs are matched to the Xtream ones by stream id. */
-    private fun convertDetected(def: PlaylistDef, acc: XtreamAccount, list: List<Channel>, old: List<Channel>) {
-        val newByStream = HashMap<String, Channel>(list.size * 2).also { m -> for (c in list) c.streamId?.let { m[it] = c } }
-        val map = HashMap<String, String>()
-        for (c in old) { val sid = XtreamLink.streamIdOf(c.url) ?: continue; val n = newByStream[sid] ?: continue; map[com.urtv.player.ui.chKey(def.id, c)] = com.urtv.player.ui.chKey(def.id, n) }
-        store.convertToXtream(def.id, acc, map)
     }
 
     fun refreshActive() = open(_state.value.playlistId, force = true)
@@ -102,46 +84,22 @@ class Catalog(ctx: Context, private val store: Store, private val scope: Corouti
     private fun chFile(id: String) = File(dir, "ch_$id.tsv")
     private fun epgFile(id: String) = File(dir, "epg_$id.xml")
 
-    private fun fetchXtream(acc: XtreamAccount): Pair<List<Channel>, List<String>> {
-        val cats = Http.retrying { XtreamParser.parseCategories(Http.text(acc.categoriesUrl())) }
-        val parsed = Http.retrying { Http.open(acc.streamsUrl()).use { XtreamParser.parseStreams(it, acc, cats) { n -> _state.value = _state.value.copy(progress = n) } } }
+    private fun fetch(def: PlaylistDef): Pair<List<Channel>, List<String>> {
+        if (def.isXtream) {
+            val acc = XtreamAccount(def.server, def.user, def.pass)
+            val cats = XtreamParser.parseCategories(Http.text(acc.categoriesUrl()))
+            val parsed = XtreamParser.parseStreams(Http.text(acc.streamsUrl()), acc, cats)
+            return parsed.channels to parsed.epgUrls
+        }
+        var seen = 0
+        val parsed = Http.open(def.url).bufferedReader(Charsets.UTF_8).use { r ->
+            // count entries as they stream in so the screen can say "N channels" instead of an empty wait
+            M3uParser.parse(r.lineSequence().onEach { l -> if (l.startsWith("#EXTINF")) { seen++; if (seen % 25 == 0) _state.value = _state.value.copy(progress = seen) } })
+        }
         return parsed.channels to parsed.epgUrls
     }
 
-    /** Set when a pasted M3U link answered like an Xtream account: the next steps convert the playlist (see [open]). */
-    @Volatile private var detected: XtreamAccount? = null
-    /** Movies and series split out of an M3U list while it was parsed (handed to [onVod] once the live list is on screen). */
-    @Volatile private var vodSplit: com.urtv.player.core.M3uVod.Split? = null
-    @Volatile var onVod: ((PlaylistDef, com.urtv.player.core.M3uVod.Split) -> Unit)? = null
-
-    private fun fetch(def: PlaylistDef): Pair<List<Channel>, List<String>> {
-        if (def.isXtream) return fetchXtream(XtreamAccount(def.server, def.user, def.pass))
-        // a «get.php?username=..&password=..» link is really an Xtream account: ask its API first (live, movies and series then work with details);
-        // anything that does not answer like one falls back to the M3U exactly as before
-        val link = XtreamLink.parse(def.url)
-        if (link != null) {
-            val x = runCatching { fetchXtream(link) }.getOrNull()
-            if (x != null && x.first.isNotEmpty()) { detected = link; return x }
-        }
-        detected = null; vodSplit = null
-        var seen = 0
-        val parsed = Http.retrying { Http.open(def.url).bufferedReader(Charsets.UTF_8).use { r ->
-            // count entries as they stream in so the screen can say "N channels" instead of an empty wait
-            M3uParser.parse(r.lineSequence().onEach { l -> if (l.startsWith("#EXTINF")) { seen++; if (seen % 25 == 0) _state.value = _state.value.copy(progress = seen) } }, firstChunk = 1500) { first ->
-                // nothing on screen yet (no cached list): the first channels appear while the rest of a big list is still being read
-                if (_state.value.channels.isEmpty()) {
-                    val live = com.urtv.player.core.M3uVod.split(first).live
-                    if (live.isNotEmpty()) _state.value = _state.value.copy(channels = live, index = ChannelIndex(live, def.id), settled = true)
-                }
-            }
-        } }
-        val sp = com.urtv.player.core.M3uVod.split(parsed.channels)
-        vodSplit = sp.takeIf { it.movies.isNotEmpty() || it.episodes.isNotEmpty() }
-        return sp.live to parsed.epgUrls
-    }
-
     private suspend fun loadEpg(def: PlaylistDef, fetchNew: Boolean, urlsFromPlaylist: List<String>) {
-        val epgT0 = System.currentTimeMillis()
         val file = epgFile(def.id)
         val urlFile = File(dir, "epgurls_${def.id}.txt")
         if (urlsFromPlaylist.isNotEmpty()) runCatching { Secrets.writeText(urlFile, urlsFromPlaylist.joinToString("\n")) }
@@ -153,7 +111,6 @@ class Catalog(ctx: Context, private val store: Store, private val scope: Corouti
         _state.value = _state.value.copy(epgLoading = true)
         try {
             withContext(Dispatchers.IO) {
-                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }     // the guide must never compete with the screen for the CPU
                 val maxAge = (store.refreshHours.value.takeIf { it > 0 } ?: 24) * 3_600_000L
                 if (urls.isNotEmpty() && (fetchNew && urls.isNotEmpty() || !file.exists() || System.currentTimeMillis() - file.lastModified() > maxAge)) {
                     val tmp = File(file.path + ".tmp")
@@ -164,15 +121,13 @@ class Catalog(ctx: Context, private val store: Store, private val scope: Corouti
                 }
                 if (file.exists()) {
                     val now = System.currentTimeMillis()
+                    val list = file.inputStream().buffered().use { XmltvParser.parse(it, keep) }
                     val off = (store.epgOffsetMin.value[def.id] ?: 0) * 60_000L
-                    // only what the screens show (the running programme and the next hours), a handful per channel: never the whole week of a big provider
-                    val list = file.inputStream().buffered().use { XmltvParser.parse(it, keep, fromMs = now - 2 * 3_600_000L - off, toMs = now + 14 * 3_600_000L - off, perChannelMax = 12) }
                     val shifted = if (off == 0L) list else list.map { it.copy(startMs = it.startMs + off, stopMs = it.stopMs + off) }
                     _epg.value = EpgIndex.build(shifted, now - 3 * 3_600_000L, now + 36 * 3_600_000L)
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { /* guide is optional (also when memory runs out: the app keeps running without it) */ }
-        if (_epg.value !== EpgIndex.EMPTY) Metrics.epg(System.currentTimeMillis() - epgT0)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { /* guide is optional */ }
         _state.value = _state.value.copy(epgLoading = false)
     }
 

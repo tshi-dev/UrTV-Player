@@ -63,7 +63,7 @@ import androidx.compose.ui.graphics.Brush
 fun Tv(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    shape: Shape = Rd(12),
+    shape: Shape = Rd(com.urtv.player.data.Theme.RADIUS_BUTTON_DP),
     selected: Boolean = false,
     focusRequester: FocusRequester? = null,
     onFocus: (Boolean) -> Unit = {},
@@ -77,7 +77,6 @@ fun Tv(
 ) {
     val th = LocalTheme.current
     var focused by remember { mutableStateOf(false) }
-    var pressed by remember { mutableStateOf(false) }; var longFired by remember { mutableStateOf(false) }
     val noAnim = Bisect.on("nofocus")
     val scaleA by animateFloatAsState(if (focused) lift else 1f, tween(170, easing = androidx.compose.animation.core.LinearOutSlowInEasing), label = "lift")
     val scale = if (noAnim) 1f else scaleA
@@ -86,9 +85,9 @@ fun Tv(
     val fillA by animateColorAsState(fillTarget, tween(170, easing = androidx.compose.animation.core.LinearOutSlowInEasing), label = "fill")
     val fill = if (noAnim) fillTarget else fillA
     val border = when {
-        focused && (ring || th.focus == FocusStyle.Ring) -> BorderStroke(3.dp, th.ring)
+        focused && (ring || th.focus == FocusStyle.Ring) -> BorderStroke(com.urtv.player.data.Theme.FOCUS_RING_PX.dp, th.ring)
         focused && th.focus == FocusStyle.Glow -> BorderStroke(2.dp, th.accent)
-        focused && th.outlineAtRest -> BorderStroke(3.dp, th.ring)
+        focused && th.outlineAtRest -> BorderStroke(com.urtv.player.data.Theme.FOCUS_RING_PX.dp, th.ring)
         th.outlineAtRest -> BorderStroke(1.dp, th.text.copy(alpha = 0.5f))
         else -> null
     }
@@ -101,17 +100,6 @@ fun Tv(
             .let { if (border != null) it.border(border, shape) else it }
             .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
             .onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) }
-            // a remote has no long press in Compose's own click handling: holding OK (or pressing Menu) is read here, so «hold to remove / more» works with the D-pad
-            .let { m -> if (onLongClick == null) m else m.onPreviewKeyEvent { e ->
-                val k = e.nativeKeyEvent.keyCode
-                when {
-                    k == android.view.KeyEvent.KEYCODE_MENU -> { if (e.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) onLongClick(); true }
-                    k != android.view.KeyEvent.KEYCODE_DPAD_CENTER && k != android.view.KeyEvent.KEYCODE_ENTER -> false
-                    e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown -> { if (e.nativeKeyEvent.repeatCount == 0) { pressed = true; longFired = false } else if (pressed && !longFired) { longFired = true; onLongClick() }; true }
-                    e.type == androidx.compose.ui.input.key.KeyEventType.KeyUp -> { val click = pressed && !longFired; pressed = false; longFired = false; if (click) onClick(); true }
-                    else -> false
-                }
-            } }
             .combinedClickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = onLongClick),
     ) { CompositionLocalProvider(LocalFocused provides (focused && solid)) { content(focused) } }
 }
@@ -120,7 +108,7 @@ fun Tv(
 @Composable
 fun TvButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, focusRequester: FocusRequester? = null) {
     val th = LocalTheme.current
-    Tv(onClick, modifier.height(60.dp), Rd(14), focusRequester = focusRequester, restColor = if (primary) th.text else C.surfaceHi) {
+    Tv(onClick, modifier.height(60.dp), Rd(com.urtv.player.data.Theme.RADIUS_BUTTON_DP), focusRequester = focusRequester, restColor = if (primary) th.text else C.surfaceHi) {
         // primary at rest is already the light surface, so its label is the dark colour whether or not it is focused
         val tone = if (primary) T.bodyBold.copy(color = th.bg) else T.bodyBold
         Text(text, style = tone, maxLines = 1, modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp))

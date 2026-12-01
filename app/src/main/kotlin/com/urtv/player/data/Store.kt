@@ -59,15 +59,6 @@ class Store(ctx: Context) {
     }
 
     fun addPlaylist(p: PlaylistDef) { writePlaylists(_playlists.value + p); setActive(p.id) }
-    /** A pasted M3U link that turned out to be an Xtream login: the account becomes Xtream (the original link is kept) and the favourites, recents, hidden channels and own lists follow their channels to the new stream URLs. */
-    fun convertToXtream(id: String, acc: com.urtv.player.core.XtreamAccount, keyMap: Map<String, String>) {
-        writePlaylists(_playlists.value.map { if (it.id == id) it.copy(kind = PlaylistDef.KIND_XTREAM, server = acc.server, user = acc.user, pass = acc.pass) else it })
-        fun m(k: String) = keyMap[k] ?: k
-        val f = _favs.value.map(::m).toSet(); _favs.value = f; sp.edit().putStringSet("favs", f).apply()
-        val r = _recents.value.map(::m).distinct(); _recents.value = r; sp.edit().putString("recents", r.joinToString("\n")).apply()
-        val h = _hiddenCh.value.map(::m).toSet(); _hiddenCh.value = h; sp.edit().putStringSet("hiddenCh", h).apply()
-        saveLists(_lists.value.mapValues { (k, v) -> if (k.startsWith("$id|")) v.map(::m).toSet() else v })
-    }
     fun removePlaylist(id: String) {
         writePlaylists(_playlists.value.filter { it.id != id })
         if (_active.value == id) setActive(_playlists.value.firstOrNull()?.id)
@@ -93,24 +84,6 @@ class Store(ctx: Context) {
     fun setMatchPick(comp: String, channelKey: String) { if (comp.isNotEmpty()) sp.edit().putString("mpick_${comp.take(60)}", channelKey).apply() }
 
     // ---- playback positions for movies/episodes/catch-up ("resume where you stopped")
-    /** The audio track, subtitle track (empty = off) and speed the person chose for one channel or film, kept for next time. */
-    data class TrackPref(val audio: String, val text: String, val speed: Float)
-    fun trackPref(key: String): TrackPref? = sp.getString("tp_$key", null)?.split('\t')?.takeIf { it.size >= 3 }?.let { TrackPref(it[0], it[1], it[2].toFloatOrNull() ?: 1f) }
-    fun setTrackPref(key: String, p: TrackPref) { sp.edit().putString("tp_$key", listOf(p.audio, p.text, p.speed.toString()).joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') }).apply() }
-
-    /** The delay applied for one pairing (the picture channel together with the sound channel), kept for next time. */
-    fun commentaryDelay(pair: String): Long? = if (sp.contains("cmd_$pair")) sp.getLong("cmd_$pair", 0L) else null
-    fun setCommentaryDelay(pair: String, ms: Long) { sp.edit().putLong("cmd_$pair", ms).apply() }
-
-    /** How many times each film or episode was started on this TV (for «most watched»). */
-    private val _views = MutableStateFlow(sp.getString("views", "")!!.lines().mapNotNull { l -> l.substringBefore('=', "").takeIf { it.isNotEmpty() }?.let { it to (l.substringAfter('=').toIntOrNull() ?: 0) } }.toMap())
-    val views: StateFlow<Map<String, Int>> = _views
-    fun bumpViews(key: String) {
-        val m = _views.value.toMutableMap(); m[key] = (m[key] ?: 0) + 1
-        val kept = if (m.size > 400) m.entries.sortedByDescending { it.value }.take(300).associate { it.key to it.value } else m
-        _views.value = kept; sp.edit().putString("views", kept.entries.joinToString("\n") { it.key.replace('\n', ' ').replace('=', ' ') + "=" + it.value }).apply()
-    }
-
     fun position(key: String): Long = sp.getLong("pos_$key", 0L)
     fun savePosition(key: String, ms: Long, durationMs: Long) {
         val e = sp.edit()
@@ -129,11 +102,6 @@ class Store(ctx: Context) {
     fun setGroupOrder(pid: String, l: List<String>) { _order.value = _order.value + (pid to l); sp.edit().putString("gorder_$pid", l.joinToString("\n")).apply() }
     fun setEpgOffset(pid: String, min: Int) { _offsets.value = _offsets.value + (pid to min); sp.edit().putInt("epgoff_$pid", min).apply() }
 
-    // ---- subtitles: 0 small, 1 normal, 2 large, 3 huge (size of the text on the picture, for films, series and channels)
-    private val _subSize = MutableStateFlow(sp.getInt("subSize", 1).coerceIn(0, 3))
-    val subSize: StateFlow<Int> = _subSize
-    fun setSubSize(v: Int) { _subSize.value = v.coerceIn(0, 3); sp.edit().putInt("subSize", _subSize.value).apply() }
-
     // ---- appearance
     private val _textScale = MutableStateFlow(sp.getInt("textScale", 0))
     val textScale: StateFlow<Int> = _textScale
@@ -141,7 +109,7 @@ class Store(ctx: Context) {
     private val _appearance = MutableStateFlow(Appearance(
         // "oled" is the old pure-black switch: keep it working for people who already turned it on.
         theme = pref("theme", ThemeId.entries.toTypedArray(), if (sp.getBoolean("oled", false)) ThemeId.Oled else ThemeId.Default),
-        accent = pref("accent", AccentId.entries.toTypedArray(), AccentId.Blue),
+        accent = pref("accent", AccentId.entries.toTypedArray(), AccentId.Ink),
         focus = pref("focusStyle", FocusStyle.entries.toTypedArray(), FocusStyle.Solid),
         corner = pref("cornerStyle", CornerStyle.entries.toTypedArray(), CornerStyle.Rounded),
         background = pref("bgStyle", BgStyle.entries.toTypedArray(), BgStyle.Gradient),
@@ -214,11 +182,6 @@ class Store(ctx: Context) {
     fun toggleHiddenChannel(key: String) { val s = _hiddenCh.value.toMutableSet(); if (!s.add(key)) s.remove(key); _hiddenCh.value = s; sp.edit().putStringSet("hiddenCh", s).apply() }
     fun clearHiddenChannels(pid: String) { val s = _hiddenCh.value.filterNot { it.startsWith("$pid|") }.toSet(); _hiddenCh.value = s; sp.edit().putStringSet("hiddenCh", s).apply() }
 
-    private val _steady = MutableStateFlow(sp.getBoolean("steady", false)); val steadyQuality: StateFlow<Boolean> = _steady
-    fun setSteadyQuality(v: Boolean) { _steady.value = v; sp.edit().putBoolean("steady", v).apply() }
-    // the beta channel (in-app updates to beta builds): off by default, never touched by a restore or an update
-    private val _beta = MutableStateFlow(sp.getBoolean("betaChannel", false)); val betaChannel: StateFlow<Boolean> = _beta
-    fun setBetaChannel(v: Boolean) { _beta.value = v; sp.edit().putBoolean("betaChannel", v).apply() }
     private val _autoAlt = MutableStateFlow(sp.getBoolean("autoalt", false)); val autoAlt: StateFlow<Boolean> = _autoAlt
     fun setAutoAlt(v: Boolean) { _autoAlt.value = v; sp.edit().putBoolean("autoalt", v).apply() }
     fun setStatsOverlay(v: Boolean) { _stats.value = v; sp.edit().putBoolean("stats", v).apply() }
@@ -231,7 +194,6 @@ class Store(ctx: Context) {
     fun setStartScreen(v: String) { _start.value = v; sp.edit().putString("start", v).apply() }
     private val _homeRows = MutableStateFlow(sp.getString("homeRows", "continue\nfavs\nrecent")!!.split('\n').filter { it.isNotEmpty() })
     val homeRows: StateFlow<List<String>> = _homeRows   // ids in display order; hidden rows are simply absent
-    init { if (!sp.getBoolean("homeRowsV2", false)) { val l = listOf("added", "viewed", "trending") + _homeRows.value.filter { it !in listOf("added", "viewed", "trending") }; _homeRows.value = l; sp.edit().putString("homeRows", l.joinToString("\n")).putBoolean("homeRowsV2", true).apply() } }     // the new rows start on top once; they only show when there is something for them
     fun setHomeRows(l: List<String>) { _homeRows.value = l; sp.edit().putString("homeRows", l.joinToString("\n")).apply() }
     private val _preview = MutableStateFlow(if (sp.contains("preview")) sp.getBoolean("preview", true) else previewDefault(ctx))
     val livePreview: StateFlow<Boolean> = _preview

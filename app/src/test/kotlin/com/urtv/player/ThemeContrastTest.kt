@@ -43,7 +43,7 @@ class ThemeContrastTest {
                 check("$id focus($f)/$n2", indicator, bg, 3.0)
             }
         }
-        assertTrue(n == 6 * 8 * 3)
+        assertTrue(n == ThemeId.entries.size * AccentId.entries.size * FocusStyle.entries.size)
         assertTrue(failures.isEmpty(), failures.take(40).joinToString("\n"))
     }
 }

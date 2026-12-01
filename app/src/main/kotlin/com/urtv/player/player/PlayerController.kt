@@ -68,9 +68,6 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
     private val _firstFrame = MutableStateFlow(false)
     /** True once the CURRENT channel has drawn its first picture (false from the moment a new channel is asked for). */
     val firstFrame: StateFlow<Boolean> = _firstFrame
-    private val _videoBlock = MutableStateFlow("")
-    /** Non-empty (for example «4K HEVC») while the stream has a picture this TV cannot decode. */
-    val videoBlock: StateFlow<String> = _videoBlock
 
     private val _ended = MutableStateFlow(false)
     val ended: StateFlow<Boolean> = _ended
@@ -99,18 +96,6 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
     private var lastRendered = 0; private var lastRenderedAt = 0L; private var measuredFps = 0f
 
     // ---- «ليش يقطّع؟»: likely cause from what is measured; opt-in backup channels
-    /** Why playback failed, for the failure screen (the last error's reason; none while it plays). */
-    private val _failure = MutableStateFlow(com.urtv.player.core.FailureReason.Reason.None)
-    val failure: StateFlow<com.urtv.player.core.FailureReason.Reason> = _failure
-    private fun online(): Boolean = NetInfo.online(ctx)
-    // the network came back while a stream was failing or reconnecting (a router restart, Wi-Fi dropping): start again by itself, from the same place for films
-    init {
-        runCatching {
-            (ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: android.net.Network) { scope.launch { if (active && current != null && !preview && (_status.value == PlayStatus.Failed || _status.value == PlayStatus.Reconnecting)) { com.urtv.player.ui.Perf.line("network back: retry"); retryNow() } } }
-            })
-        }
-    }
     private val _cause = MutableStateFlow(Diagnosis.Cause.None)
     val cause: StateFlow<Diagnosis.Cause> = _cause
     /** HTTP status of the last failure (0 if none), shown next to a dead channel. */
@@ -186,8 +171,6 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
     private var serverOrigin: Uri? = null
     private var audioLangs: List<String> = emptyList()
     private var builtServer = false
-    private var builtSteady = false
-    private val growth = PlaybackTuning.BufferGrowth()
 
     private fun sameOrigin(a: Uri, b: Uri?): Boolean {
         if (b == null) return false
@@ -199,10 +182,7 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
     fun bandwidthEstimate(): Long = meter?.bitrateEstimate?.takeIf { it > 0 } ?: PlaybackTuning.seedBitrate(prefs.getLong("bw", 0))
 
     private fun build(live: Boolean): ExoPlayer {
-        val okhttp = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(Net.client).setUserAgent(Http.UA).apply {
-            // a film is fetched in ranges to seek: a compressed answer has no usable length or offsets, so ask for the file as it is
-            if (!live) setDefaultRequestProperties(mapOf("Accept-Encoding" to "identity"))
-        }
+        val okhttp = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(Net.client).setUserAgent(Http.UA)
         val origin = serverOrigin; val hdrs = serverHeaders
         val http: androidx.media3.datasource.DataSource.Factory = if (!serverMode) okhttp else androidx.media3.datasource.ResolvingDataSource.Factory(okhttp,
             object : androidx.media3.datasource.ResolvingDataSource.Resolver {
@@ -212,23 +192,18 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
         dataFactory = http
         val extractors = DefaultExtractorsFactory().setTsExtractorFlags(
             DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS)
-        val steady = store.steadyQuality.value && live && !serverMode
-        val buf = if (serverMode) PlaybackTuning.serverBuffers(lowRam) else PlaybackTuning.buffers(buffer, live, lowRam, steady)
-        val baseLoad = DefaultLoadControl.Builder().setBufferDurationsMs(buf.minMs, buf.maxMs, buf.startMs, buf.rebufMs)
+        val buf = if (serverMode) PlaybackTuning.serverBuffers(lowRam) else PlaybackTuning.buffers(buffer, live, lowRam)
+        val load = DefaultLoadControl.Builder().setBufferDurationsMs(buf.minMs, buf.maxMs, buf.startMs, buf.rebufMs)
             .setPrioritizeTimeOverSizeThresholds(!serverMode).setBackBuffer(if (live) 0 else 30_000, false).apply { if (buf.targetBytes > 0) setTargetBufferBytes(buf.targetBytes) }.build()
-        val load: androidx.media3.exoplayer.LoadControl = if (live && !serverMode) AdaptiveLoadControl(baseLoad, growth, buf.minMs, buf.maxMs, buf.rebufMs) else baseLoad
         val bm = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(ctx)
             .setInitialBitrateEstimate(PlaybackTuning.seedBitrate(prefs.getLong("bw", 0))).build()
         meter = bm
-        val (mw0, mh0) = PlaybackTuning.maxVideoSize(displaySize().first, displaySize().second)
-        val (mw, mh) = if (steady) minOf(mw0, PlaybackTuning.STEADY_MAX_W) to minOf(mh0, PlaybackTuning.STEADY_MAX_H) else mw0 to mh0
-        val adaptive = if (steady) androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.Factory(PlaybackTuning.STEADY_UP_AFTER_MS, androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.DEFAULT_MAX_DURATION_FOR_QUALITY_DECREASE_MS, androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.DEFAULT_MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS, PlaybackTuning.STEADY_BANDWIDTH_FRACTION) else androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection.Factory()
-        val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx, adaptive).apply {
-            // a quality switch that forces the decoder to be rebuilt is what wedges strict boxes: only seamless switches (and the first pick) are allowed
-            setParameters(buildUponParameters().setMaxVideoSize(mw, mh).setViewportSizeToPhysicalDisplaySize(ctx, true).setTunnelingEnabled(store.tunneling.value).setAllowVideoMixedMimeTypeAdaptiveness(true).setAllowVideoNonSeamlessAdaptiveness(false).setExceedRendererCapabilitiesIfNecessary(true).setExceedVideoConstraintsIfNecessary(true))
+        val (mw, mh) = PlaybackTuning.maxVideoSize(displaySize().first, displaySize().second)
+        val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(ctx).apply {
+            setParameters(buildUponParameters().setMaxVideoSize(mw, mh).setViewportSizeToPhysicalDisplaySize(ctx, true).setTunnelingEnabled(store.tunneling.value).setAllowVideoMixedMimeTypeAdaptiveness(true))
         }
         val p = ExoPlayer.Builder(ctx)
-            .setRenderersFactory(DefaultRenderersFactory(ctx).setEnableDecoderFallback(true).setMediaCodecSelector(selector()))   // hardware decoder first, software if it fails (or software first after a silent hardware failure, see checkPicture)
+            .setRenderersFactory(DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))   // hardware decoder first, software if it fails
             .setMediaSourceFactory(DefaultMediaSourceFactory(ctx, extractors).setDataSourceFactory(http))
             .setLoadControl(load).setBandwidthMeter(bm).setTrackSelector(selector)
             .setHandleAudioBecomingNoisy(true)
@@ -236,29 +211,25 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
         p.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS      // 24/25/50/60 matching where the TV can switch without a black screen
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
         p.addListener(listener)
-        p.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-            override fun onVideoDecoderInitialized(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) { lastDecoder = decoderName.filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }.take(40) }
-        })
         surface?.let { p.setVideoSurfaceView(it) }
         if (serverMode && audioLangs.isNotEmpty()) p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setPreferredAudioLanguages(*audioLangs.toTypedArray()).build()
-        builtFor = buffer; builtLive = live; builtServer = serverMode; builtSteady = steady
+        builtFor = buffer; builtLive = live; builtServer = serverMode
         return p
     }
     private var dataFactory: androidx.media3.datasource.DataSource.Factory? = null
 
     private val listener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
-            _firstFrame.value = true; _videoBlock.value = ""
+            _firstFrame.value = true
             LoadTrace.finish()?.let { b -> _stats.value = _stats.value.copy(trace = b.line) }
             val t = System.currentTimeMillis() - loadStartMs
-            if (loadStartMs > 0 && t in 1..60_000) { if (!preview && !vod) com.urtv.player.data.Metrics.zap(t); com.urtv.player.ui.Perf.line("first_frame ${t} ms${if (preview) " (preview)" else ""}"); ttffAvg = (ttffAvg * ttffN + t) / (ttffN + 1); ttffN++; _stats.value = _stats.value.copy(ttffMs = t, ttffAvgMs = ttffAvg) }
+            if (loadStartMs > 0 && t in 1..60_000) { ttffAvg = (ttffAvg * ttffN + t) / (ttffN + 1); ttffN++; _stats.value = _stats.value.copy(ttffMs = t, ttffAvgMs = ttffAvg) }
         }
         override fun onPlaybackStateChanged(state: Int) {
             // a stall after playback had started: after 3 in a minute, switch to a lower variant
             if (state == Player.STATE_BUFFERING && readySince && !vod) {
                 if (!preview && !serverMode) tracker.stall(System.currentTimeMillis(), chanKey(current))
                 if (rebuffers.record(System.currentTimeMillis())) downgrade()
-                if (!preview && !serverMode) { val e = growth.onStall(System.currentTimeMillis()); com.urtv.player.ui.Perf.line("buffer_grow +$e ms after a stall") }
             }
             if (state == Player.STATE_READY) readySince = true
             when (state) {
@@ -268,79 +239,17 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
                 else -> Unit
             }
         }
-        override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) { _status.value = PlayStatus.Playing; _failure.value = com.urtv.player.core.FailureReason.Reason.None } }
-        override fun onTracksChanged(tracks: Tracks) {
-            _tracks.value = readTracks(tracks)
-            applyPrefs(_tracks.value)
-            // a video track the TV has no decoder for is dropped silently by the player: say so instead of playing sound alone
-            val vids = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }.map { g -> g.getTrackFormat(0).let { f -> com.urtv.player.core.VideoSupport.Track(f.sampleMimeType, f.width, f.height, g.isSelected) } }
-            val b = com.urtv.player.core.VideoSupport.blocked(vids)
-            if (b == null) { _videoBlock.value = ""; com.urtv.player.data.Diag.videoBlock = "" }
-            else {
-                _videoBlock.value = com.urtv.player.core.VideoSupport.label(b.mime, b.width, b.height).ifEmpty { "HD+" }
-                val n = runCatching { androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(b.mime ?: "", false, false).size }.getOrDefault(-1)
-                com.urtv.player.data.Diag.videoBlock = com.urtv.player.core.VideoSupport.reportToken(b.mime, b.width, b.height, n)
-            }
-        }
+        override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) _status.value = PlayStatus.Playing }
+        override fun onTracksChanged(tracks: Tracks) { _tracks.value = readTracks(tracks) }
         override fun onCues(cueGroup: CueGroup) { _cue.value = cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n") }
         override fun onVideoSizeChanged(v: VideoSize) { _video.value = if (v.width > 0 && v.height > 0) v.width * v.pixelWidthHeightRatio / v.height else 0f }
         override fun onPlayerError(e: PlaybackException) {
             com.urtv.player.data.Diag.playerError(e.errorCodeName, e)
-            com.urtv.player.ui.Perf.line("player error ${e.errorCodeName} http=${lastHttpStatus} attempt=${_attempt.value}")
             errorKind = errorKindOf(e)
-            _failure.value = com.urtv.player.core.FailureReason.of(errorKind, lastHttpStatus, online())
-            if (errorKind == Diagnosis.ErrorKind.Decoder && !preview) com.urtv.player.data.Metrics.decoderError()
             // Playlists often serve HLS from extension-less URLs: retry once as HLS before treating it as an outage.
             val c = current
             if (c != null && !forceHls && e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) { forceHls = true; load(c); return }
             scheduleReconnect()
-        }
-    }
-
-    // ---- a picture that never comes: the hardware decoder accepted the stream and shows nothing (known on some boxes, and the player raises no error)
-    @Volatile private var softwareFirst = false
-    private var noPictureSec = 0
-    private fun selector() = androidx.media3.exoplayer.mediacodec.MediaCodecSelector { mime, secure, tunneling ->
-        val l = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-        if (softwareFirst && mime.startsWith("video/")) l.sortedBy { it.hardwareAccelerated } else l     // false (software) sorts first; the hardware ones stay as the fallback
-    }
-
-    // ---- UrTVPerf: one line every 10 s of playing, so the tester can tell a network stutter from a decoder that cannot keep up
-    @Volatile private var lastDecoder = ""
-    private var perfRebuffers = 0; private var perfDropped = 0; private var perfSecs = 0; private var perfLastBuffering = false
-    private fun perfSecond(p: ExoPlayer) {
-        if (preview) return
-        val buffering = p.playbackState == Player.STATE_BUFFERING && readySince
-        if (buffering && !perfLastBuffering) { perfRebuffers++; com.urtv.player.data.Metrics.rebuffer() }
-        perfLastBuffering = buffering
-        perfDropped += droppedPerSec.toInt()
-        if (buffering || p.isPlaying) com.urtv.player.data.Metrics.second(buffering, droppedPerSec.toInt())
-        if (++perfSecs < 10) return
-        val f = p.videoFormat
-        com.urtv.player.ui.Perf.line("playback 10s: rebuffers=$perfRebuffers dropped=$perfDropped decoder=${lastDecoder.ifEmpty { "none" }} ${f?.sampleMimeType?.removePrefix("video/") ?: "audio"} ${f?.width ?: 0}x${f?.height ?: 0}@${(f?.frameRate ?: measuredFps).toInt()}fps stream=${((f?.bitrate ?: 0) / 1000)}kbps received=${((meter?.bitrateEstimate ?: 0L) / 1000)}kbps buffered=${p.totalBufferedDuration}ms")
-        perfRebuffers = 0; perfDropped = 0; perfSecs = 0
-    }
-
-    private fun checkPicture(p: ExoPlayer) {
-        perfSecond(p)
-        if (preview || _paused.value) { noPictureSec = 0; return }
-        val f = p.videoFormat
-        val dc = p.videoDecoderCounters; dc?.ensureUpdated()
-        val rendered = dc?.renderedOutputBufferCount ?: 0
-        if (p.playbackState == Player.STATE_READY && p.playWhenReady && f != null && rendered == 0) noPictureSec++ else { noPictureSec = 0; return }
-        if (noPictureSec == 6 && !softwareFirst) {
-            // sound but no frame for 6 s: try the software decoders first, once for this channel
-            softwareFirst = true; noPictureSec = 0
-            com.urtv.player.data.Diag.videoBlock = "hw_decoder_no_frames_retry_software"
-            val c = current
-            p.release(); if (player === p) player = null
-            if (c != null) load(c)
-        } else if (noPictureSec >= 10 && softwareFirst) {
-            val n = runCatching { androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(f?.sampleMimeType ?: "", false, false).size }.getOrDefault(-1)
-            if (_videoBlock.value.isEmpty()) {
-                _videoBlock.value = com.urtv.player.core.VideoSupport.label(f?.sampleMimeType, f?.width ?: 0, f?.height ?: 0).ifEmpty { "HD+" }
-                com.urtv.player.data.Diag.videoBlock = com.urtv.player.core.VideoSupport.reportToken(f?.sampleMimeType, f?.width ?: 0, f?.height ?: 0, n) + "_sw_tried"
-            }
         }
     }
 
@@ -384,36 +293,12 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
         return TrackState(opts(C.TRACK_TYPE_AUDIO), text, text.any { it.selected })
     }
 
-    // ---- what the person chose for this channel or film is remembered and applied the next time it plays
-    private var prefKey: String? = null
-    private var prefApplied = true
-    private var prefAudio = ""; private var prefText = ""
-    private val _speed = MutableStateFlow(1f)
-    val speed: StateFlow<Float> = _speed
-    /** Call right before playing: [key] names the channel or film the choices belong to. */
-    fun trackKey(key: String?) { prefKey = key; prefApplied = key == null; _speed.value = 1f; prefAudio = ""; prefText = ""; key?.let { k -> store.trackPref(k)?.let { prefAudio = it.audio; prefText = it.text; _speed.value = it.speed } } }
-    private fun savePref() { prefKey?.let { store.setTrackPref(it, com.urtv.player.data.Store.TrackPref(prefAudio, prefText, _speed.value)) } }
-    fun cycleSpeed() {
-        val steps = listOf(0.75f, 1f, 1.25f, 1.5f, 2f)
-        _speed.value = steps[(steps.indexOfFirst { it >= _speed.value - 0.001f }.coerceAtLeast(0) + 1) % steps.size]
-        player?.setPlaybackSpeed(_speed.value); savePref()
-    }
-    private fun applyPrefs(t: TrackState) {
-        if (prefApplied || t.audio.isEmpty()) return
-        prefApplied = true
-        t.audio.firstOrNull { it.label == prefAudio && !it.selected }?.let { selectAudioNoSave(it) }
-        if (prefText.isNotEmpty()) t.text.firstOrNull { it.label == prefText }?.let { selectTextNoSave(it) }
-        player?.setPlaybackSpeed(_speed.value)
-    }
-
-    fun selectAudio(o: TrackOption) { prefAudio = o.label; savePref(); selectAudioNoSave(o) }
-    private fun selectAudioNoSave(o: TrackOption) {
+    fun selectAudio(o: TrackOption) {
         val p = player ?: return; val g = o.group ?: return
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, o.index)).build()
     }
 
-    fun selectText(o: TrackOption?) { prefText = o?.label ?: ""; savePref(); selectTextNoSave(o) }
-    private fun selectTextNoSave(o: TrackOption?) {
+    fun selectText(o: TrackOption?) {
         val p = player ?: return
         val b = p.trackSelectionParameters.buildUpon()
         if (o?.group == null) { b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true); _cue.value = "" }
@@ -445,10 +330,8 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
     fun rememberPosition() { if (vod) player?.currentPosition?.takeIf { it > 0 }?.let { startAtMs = it } }
 
     private fun startPlay(ch: Channel, startMs: Long, isVod: Boolean) {
-        onSessionEnd?.invoke()      // a new channel ends a commentary session (the second sound belongs to the old picture)
         vod = isVod; startAtMs = startMs; _ended.value = false
         current = ch; forceHls = false; _attempt.value = 0; _paused.value = false
-        _videoBlock.value = ""; com.urtv.player.data.Diag.videoBlock = ""; softwareFirst = false; noPictureSec = 0
         _firstFrame.value = false; LoadTrace.begin(); measuredFps = 0f; lastRenderedAt = 0L
         triedAlt.clear(); _altNote.value = null; errorKind = Diagnosis.ErrorKind.None; lastHttpStatus = 0; _cause.value = Diagnosis.Cause.None; if (!preview) tracker.clear()
         _tracks.value = TrackState(); _cue.value = ""; _video.value = 0f
@@ -460,20 +343,18 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
 
     private fun load(ch: Channel) {
         retryJob?.cancel()
-        if (player == null || builtFor != buffer || builtLive != !vod || builtServer != serverMode || builtSteady != (store.steadyQuality.value && !vod && !serverMode)) { saveBandwidth(); player?.release(); player = build(!vod) }
+        if (player == null || builtFor != buffer || builtLive != !vod || builtServer != serverMode) { saveBandwidth(); player?.release(); player = build(!vod) }
         val p = player!!
         active = true
         loadStartMs = System.currentTimeMillis(); readySince = false
-        if (_attempt.value == 0 && !preview) com.urtv.player.data.Metrics.play()
         if (_attempt.value == 0) { rebuffers.reset(); p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setMaxVideoBitrate(Int.MAX_VALUE).build(); _stats.value = _stats.value.copy(capped = false) }
-        p.volume = if (preview || commentaryMuted) 0f else 1f
+        p.volume = if (preview) 0f else 1f
         _status.value = if (_attempt.value > 0) PlayStatus.Reconnecting else PlayStatus.Loading
         val isHls = forceHls || ch.url.contains(".m3u8", true)
         val item = MediaItem.Builder().setUri(Uri.parse(ch.url)).apply {
             if (isHls) setMimeType(MimeTypes.APPLICATION_M3U8) else if (ch.url.contains(".mpd", true)) setMimeType(MimeTypes.APPLICATION_MPD)
             // live: gently speed up (max 1.04x) to stay close to the live edge after a stall
-            // never speed the picture up to catch the live edge: it eats the buffer and brings the stutter back (speed 1.0 on both sides)
-            if (!vod) setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1.0f).setMaxPlaybackSpeed(1.0f).build())
+            if (!vod) setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setMaxPlaybackSpeed(1.04f).build())
         }.build()
         val df = dataFactory
         if (isHls && df != null) {
@@ -499,21 +380,16 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
         if (vod) player?.currentPosition?.takeIf { it > 0 }?.let { startAtMs = it }
         val n = _attempt.value + 1
         _attempt.value = n
-        if (n > (if (preview) 1 else MAX_ATTEMPTS)) { if (!preview) com.urtv.player.data.Metrics.failure(com.urtv.player.core.FailureReason.of(errorKind, lastHttpStatus, online()).name); _status.value = PlayStatus.Failed; player?.stop(); return }
+        if (n > (if (preview) 1 else MAX_ATTEMPTS)) { _status.value = PlayStatus.Failed; player?.stop(); return }
         _status.value = PlayStatus.Reconnecting
         retryJob?.cancel()
-        // first retry of a live stream: ask the same source again on the same player (new connection, decoder and picture kept) before tearing everything down
-        if (n == 1 && !vod && !preview && !serverMode) {
-            val pl = player
-            if (pl != null && pl.playbackState != Player.STATE_IDLE) { retryJob = scope.launch { delay(400); pl.seekToDefaultPosition(); pl.prepare() }; return }
-        }
         // opt-in: after the first failed retry, try a same-name entry of the user's own list
         var target = c
         if (n >= 2 && !preview && !vod && !serverMode && store.autoAlt.value) {
             triedAlt += c.url
             alternates?.invoke(c)?.firstOrNull { it.url !in triedAlt }?.let { alt -> target = alt; current = alt; _altNote.value = alt.name; _attempt.value = 1; errorKind = Diagnosis.ErrorKind.None }
         }
-        retryJob = scope.launch { delay(minOf(600L shl (n - 1), 8_000L)); load(target) }     // live: the first retry is quick (0.6 s), then 1.2 s, 2.4 s ... at most 8 s
+        retryJob = scope.launch { delay(minOf(1000L shl (n - 1), 12_000L)); load(target) }
     }
 
     private fun startWatchdog() {
@@ -524,10 +400,9 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
                 if (store.statsOverlay.value) sampleStats()
                 val p = player ?: continue
                 diagnose(p, System.currentTimeMillis())
-                checkPicture(p)
                 if (current == null || _paused.value || _status.value == PlayStatus.Failed || retryJob?.isActive == true) continue
                 when (p.playbackState) {
-                    Player.STATE_BUFFERING -> { frozenSec = 0; stableSec = 0; if (++stallSec >= (if (vod) VOD_STALL_LIMIT_SEC else STALL_LIMIT_SEC)) { stallSec = 0; scheduleReconnect() } }
+                    Player.STATE_BUFFERING -> { frozenSec = 0; stableSec = 0; if (++stallSec >= STALL_LIMIT_SEC) { stallSec = 0; scheduleReconnect() } }
                     Player.STATE_READY -> {
                         stallSec = 0
                         val pos = p.currentPosition
@@ -549,27 +424,11 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
     private fun saveBandwidth() { meter?.bitrateEstimate?.takeIf { it > 0 }?.let { prefs.edit().putLong("bw", it).apply() } }
 
     fun release() {
-        onSessionEnd?.invoke()
         saveBandwidth(); watchdog?.cancel(); retryJob?.cancel(); watchdog = null
         player?.release(); player = null; _status.value = PlayStatus.Idle; active = false
     }
 
     fun stop() { release(); current = null }
-
-    // ---- «دمج التعليق»: the picture is muted through the player's OWN volume only; the TV's volume and mute are never touched
-    @Volatile var commentaryMuted = false; private set
-    /** Called when the channel changes or playback is released: the commentary controller stops its second player. */
-    @Volatile var onSessionEnd: (() -> Unit)? = null
-    val currentChannel: Channel? get() = current
-    fun setCommentaryMuted(v: Boolean) { commentaryMuted = v; player?.volume = if (preview || v) 0f else 1f }
-    /** Holds the picture back (positive) or moves it toward live (negative). False when this stream has no window to seek in. */
-    fun seekBackBy(ms: Long): Boolean {
-        val p = player ?: return false
-        if (ms == 0L) return true
-        if (!p.isCurrentMediaItemSeekable) return false
-        p.seekTo((p.currentPosition - ms).coerceAtLeast(0L)); return true
-    }
-    fun backToLive() { player?.let { if (it.isCurrentMediaItemLive) it.seekToDefaultPosition() } }
 
     /** The list focus moved: stop decoding the preview right away but keep the player, so the next preview starts quickly. */
     fun idlePreview() {
@@ -579,5 +438,5 @@ class PlayerController(private val ctx: Context, private val store: com.urtv.pla
         _status.value = PlayStatus.Idle
     }
 
-    companion object { @Volatile var active = false; const val MAX_ATTEMPTS = 8; const val STALL_LIMIT_SEC = 10; const val VOD_STALL_LIMIT_SEC = 40; const val FROZEN_LIMIT_SEC = 8 }
+    companion object { @Volatile var active = false; const val MAX_ATTEMPTS = 8; const val STALL_LIMIT_SEC = 15; const val FROZEN_LIMIT_SEC = 8 }
 }
